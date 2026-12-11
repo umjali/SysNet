@@ -6,7 +6,7 @@ const state = {
   handle: localStorage.getItem('sysnet_handle') || '',
   token: localStorage.getItem('sysnet_token') || '',
   soundEnabled: localStorage.getItem('sysnet_sound') !== 'off',
-  compactMode: localStorage.getItem('sysnet_layout') === 'compact',
+  layoutPref: localStorage.getItem('sysnet_layout') || 'auto', // 'auto' | 'desktop' | 'mobile'
   showSkillHelp: false,
   tab: 'rede', // 'rede' | 'upgrades' | 'logs' | 'ranking'
   snapshot: null,
@@ -21,6 +21,31 @@ const state = {
 };
 
 initBgCode();
+
+function detectDeviceMode() {
+  const isTouchMobile = window.matchMedia?.('(pointer: coarse)').matches ||
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  return (window.innerWidth < 900 || isTouchMobile) ? 'mobile' : 'desktop';
+}
+
+function getEffectiveLayout() {
+  if (state.layoutPref === 'auto') return detectDeviceMode();
+  if (state.layoutPref === 'desktop') return window.innerWidth >= 760 ? 'desktop' : 'mobile';
+  return 'mobile';
+}
+
+let lastLayout = getEffectiveLayout();
+let resizeTimer = null;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    const next = getEffectiveLayout();
+    if (next !== lastLayout) {
+      lastLayout = next;
+      render();
+    }
+  }, 120);
+});
 
 const VECTOR_DESC = {
   BRUTE: '0.8× ETA (mais rápido), alto Trace · Forte contra IDS, fraco contra BLOQUEIO.',
@@ -743,7 +768,7 @@ function renderHub() {
       <span class="text-muted">TIER ${me.tier}</span>
       <div style="display:flex; align-items:center; gap:8px;">
         <strong>${me.rep} REP · ${me.credits} CR</strong>
-        <button id="btn-layout" class="btn mono desktop-only" style="padding:3px 8px; font-size:11px;">${state.compactMode ? 'MODO DESKTOP' : 'MODO MOBILE'}</button>
+        <button id="btn-layout" class="btn mono desktop-only" style="padding:3px 8px; font-size:11px;">${state.layoutPref === 'auto' ? `AUTO (${detectDeviceMode().toUpperCase()})` : state.layoutPref.toUpperCase()}</button>
       </div>
     </header>
     ${state.errorMsg ? `<div class="text-red mono" style="font-size:12px;">${state.errorMsg}</div>` : ''}
@@ -810,8 +835,10 @@ function renderHub() {
   if (tutBtn) tutBtn.onclick = () => { state.tutorialStep = 0; render(); };
   const layoutBtn = document.getElementById('btn-layout');
   if (layoutBtn) layoutBtn.onclick = () => {
-    state.compactMode = !state.compactMode;
-    localStorage.setItem('sysnet_layout', state.compactMode ? 'compact' : 'desktop');
+    const order = ['auto', 'mobile', 'desktop'];
+    state.layoutPref = order[(order.indexOf(state.layoutPref) + 1) % order.length];
+    localStorage.setItem('sysnet_layout', state.layoutPref);
+    lastLayout = getEffectiveLayout();
     render();
   };
   const logoutBtn = document.getElementById('btn-logout');
@@ -886,7 +913,9 @@ function renderTutorialOverlay() {
 }
 
 function render() {
-  document.body.classList.toggle('force-compact', state.compactMode);
+  const effective = getEffectiveLayout();
+  lastLayout = effective;
+  document.body.classList.toggle('is-desktop-layout', effective === 'desktop');
   if (state.invasion) {
     setBgMode(state.invasion.role === 'firewall' || state.invasion.manualActive ? 'firewall' : 'attack');
   } else {
