@@ -15,13 +15,13 @@ import {
 } from '../server/engine.js';
 
 test('Tier automático é a soma dos upgrades e Balança detecta desbalanceamento', () => {
-  assert.equal(computeTier({ atkLevel: 1, defLevel: 1, sysLevel: 1 }).tier, 1);
-  assert.equal(computeTier({ atkLevel: 4, defLevel: 2, sysLevel: 2 }).tier, 2);
-  assert.equal(computeTier({ atkLevel: 6, defLevel: 5, sysLevel: 3 }).tier, 3);
+  assert.equal(computeTier({ atkLevel: 1, defLevel: 1, sysLevel: 1, caiLevel: 1 }).tier, 1);
+  assert.equal(computeTier({ atkLevel: 4, defLevel: 2, sysLevel: 2, caiLevel: 2 }).tier, 2);
+  assert.equal(computeTier({ atkLevel: 6, defLevel: 5, sysLevel: 3, caiLevel: 3 }).tier, 3);
 
-  assert.equal(computeBalance({ atkLevel: 6, defLevel: 2 }), 'FIREWALL FRACO');
-  assert.equal(computeBalance({ atkLevel: 2, defLevel: 6 }), 'ATAQUE BAIXO');
-  assert.equal(computeBalance({ atkLevel: 4, defLevel: 4 }), 'EQUILIBRADO');
+  assert.equal(computeBalance({ atkLevel: 6, defLevel: 2, caiLevel: 2 }), 'FIREWALL FRACO');
+  assert.equal(computeBalance({ atkLevel: 2, defLevel: 6, caiLevel: 6 }), 'ATAQUE BAIXO');
+  assert.equal(computeBalance({ atkLevel: 4, defLevel: 4, caiLevel: 4 }), 'EQUILIBRADO');
 });
 
 test('ETA varia com preparo (defLevel, atkLevel e deepRecon)', () => {
@@ -151,14 +151,14 @@ test('Estratégia Auto-Firewall (TARPIT e TRACE) e skill BLEFE funcionam correta
   invT.etaRemaining = invT.etaTotal * 0.65; // > 30% decorrido
   stepInvasion(invT, 0.5, 2000);
   assert.equal(invT.autoActionsUsed, 1);
-  assert.equal(invT.lastEffect.text, '+10s AUTO-TARPIT');
+  assert.equal(invT.lastEffect.text, '+10s CAI-TARPIT');
 
   const defTrace = { ...defTarpit, autoPolicy: 'TRACE' };
   const invTr = createInvasion({ id: 't6', attacker: atk, target: defTrace, targetType: 'pvp', vector: 'EXPLOIT', deepRecon: false, nowMs: 1000 });
   invTr.etaRemaining = invTr.etaTotal * 0.70; // > 25% decorrido
   stepInvasion(invTr, 0.5, 2000);
   assert.equal(invTr.autoActionsUsed, 1);
-  assert.equal(invTr.lastEffect.text, '2× AUTO-TRACE');
+  assert.equal(invTr.lastEffect.text, '2× CAI-TRACE');
 
   const bluff = applyAttackerAction(invTr, 'bluff', {}, 3000);
   assert.equal(bluff.ok, true);
@@ -173,4 +173,30 @@ test('computeRealEtaSeconds reflete velocidade real em segundos de relógio', ()
   applyAttackerAction(inv, 'flow', { flow: 'ESCALONAR' }, 1000);
   const fastSec = computeRealEtaSeconds(inv);
   assert.ok(fastSec < baseSec);
+});
+
+test('CAI Automático: 100% Penetração vence sempre e caiLevel alto acelera Trace', () => {
+  const atk = { handle: 'A', atkLevel: 2, defLevel: 2, sysLevel: 2 };
+  const defLow = { handle: 'B', atkLevel: 1, defLevel: 1, sysLevel: 1, caiLevel: 1, defaultModule: 'BLOQUEIO' };
+  const defHigh = { handle: 'C', atkLevel: 1, defLevel: 1, sysLevel: 1, caiLevel: 5, defaultModule: 'BLOQUEIO' };
+
+  const invLow = createInvasion({ id: 'c1', attacker: atk, target: defLow, targetType: 'pvp', vector: 'EXPLOIT', deepRecon: false, nowMs: 1000 });
+  const invHigh = createInvasion({ id: 'c2', attacker: atk, target: defHigh, targetType: 'pvp', vector: 'EXPLOIT', deepRecon: false, nowMs: 1000 });
+
+  stepInvasion(invLow, 1, 2000);
+  stepInvasion(invHigh, 1, 2000);
+  assert.ok(invHigh.trace > invLow.trace);
+  assert.equal(invHigh.caiMaxActions, 3);
+
+  // Delegar ao CAI não encerra em RNG
+  assert.equal(applyFirewallAction(invLow, 'delegate_cai', {}, 2500).ok, true);
+  assert.equal(invLow.delegatedToCai, true);
+  assert.equal(invLow.status, 'active');
+
+  // Zerar ETA contra CAI garante vitória do atacante
+  invLow.etaRemaining = 0.2;
+  stepInvasion(invLow, 1, 3500);
+  assert.equal(invLow.status, 'finished');
+  assert.equal(invLow.outcome.winner, 'attacker');
+  assert.equal(invLow.outcome.reason, 'cai_breach');
 });

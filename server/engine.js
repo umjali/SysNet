@@ -17,14 +17,15 @@ export const PVE_TARGETS = [
 ];
 
 export function computeTier(player) {
-  const sum = (player.atkLevel || 1) + (player.defLevel || 1) + (player.sysLevel || 1);
-  const tier = sum >= 14 ? 3 : sum >= 8 ? 2 : 1;
+  const sum = (player.atkLevel || 1) + (player.defLevel || 1) + (player.sysLevel || 1) + (player.caiLevel || 1);
+  const tier = sum >= 17 ? 3 : sum >= 10 ? 2 : 1;
   const label = tier === 3 ? 'Sincronizado' : tier === 2 ? 'Tático' : 'Básico';
   return { tier, sum, label };
 }
 
 export function computeBalance(player) {
-  const diff = (player.atkLevel || 1) - (player.defLevel || 1);
+  const defAvg = Math.round(((player.defLevel || 1) + (player.caiLevel || 1)) / 2);
+  const diff = (player.atkLevel || 1) - defAvg;
   if (diff >= 3) return 'FIREWALL FRACO';
   if (diff <= -3) return 'ATAQUE BAIXO';
   return 'EQUILIBRADO';
@@ -137,13 +138,15 @@ export function createInvasion({ id, attacker, target, targetType, vector, deepR
     targetId: target.handle || target.id,
     targetName: target.handle || target.name,
     attackerSnapshot: { atkLevel: attacker.atkLevel, defLevel: attacker.defLevel, sysLevel: attacker.sysLevel },
-    defenderSnapshot: { atkLevel: target.atkLevel, defLevel: target.defLevel, sysLevel: target.sysLevel },
+    defenderSnapshot: { atkLevel: target.atkLevel, defLevel: target.defLevel, sysLevel: target.sysLevel, caiLevel: target.caiLevel || 1 },
     vector,
     deepRecon: !!deepRecon,
     flow: 'PADRÃO', // 'PADRÃO' | 'ESCALONAR' | 'MASCARAR'
     activeModule: target.defaultModule || 'BLOQUEIO',
     autoPolicy: target.autoPolicy || 'EQUILIBRADO',
     autoActionsUsed: 0,
+    caiMaxActions: (target.caiLevel || 1) >= 4 ? 3 : (target.caiLevel || 1) >= 2 ? 2 : 1,
+    delegatedToCai: false,
     manualActive: false,
     etaTotal: baseEta,
     etaRemaining: baseEta,
@@ -255,12 +258,10 @@ export function applyFirewallAction(inv, type, payload = {}, nowMs = Date.now())
     return { ok: true };
   }
 
-  if (type === 'auto_now') {
-    const roll = resolveAutoRoll(inv.attackerSnapshot, inv.defenderSnapshot, inv.vector, inv.activeModule);
-    inv.status = 'finished';
-    inv.outcome = roll.success
-      ? { winner: 'attacker', reason: 'auto_roll', roll }
-      : { winner: 'firewall', reason: 'auto_roll', roll };
+  if (type === 'delegate_cai' || type === 'auto_now') {
+    inv.delegatedToCai = true;
+    inv.logs.push('DEFESA DELEGADA AO CAI AUTOMÁTICO');
+    if (inv.logs.length > 6) inv.logs.shift();
     return { ok: true };
   }
 
@@ -330,30 +331,34 @@ export function stepInvasion(inv, dtSeconds, nowMs = Date.now(), rng = Math.rand
     const flowSpeed = inv.flow === 'ESCALONAR' ? 1.6 : (inv.flow === 'MASCARAR' ? 0.6 : 1.0);
     const flowTrace = inv.flow === 'ESCALONAR' ? 1.8 : (inv.flow === 'MASCARAR' ? 0.4 : 1.0);
     const focusMult = nowMs < inv.focusTraceUntil ? 2.0 : 1.0;
-    const manualTraceMult = inv.manualActive ? 1.45 : 0.85;
+    const caiLevel = inv.defenderSnapshot?.caiLevel || 1;
+    const caiTraceMult = 0.65 + caiLevel * 0.14;
+    const counterTraceMult = m.weak === inv.activeModule ? 1.30 : (m.strong === inv.activeModule ? 0.75 : 1.0);
+    const modeTraceMult = inv.manualActive ? 1.45 * counterTraceMult : caiTraceMult * counterTraceMult;
 
     inv.etaRemaining = Math.max(0, +(inv.etaRemaining - dtSeconds * flowSpeed * counterMod).toFixed(2));
-    inv.trace = Math.min(100, +(inv.trace + dtSeconds * m.traceBase * flowTrace * focusMult * manualTraceMult).toFixed(2));
+    inv.trace = Math.min(100, +(inv.trace + dtSeconds * m.traceBase * flowTrace * focusMult * modeTraceMult).toFixed(2));
 
-    // Estratégia automática do Firewall (quando não assumiu manual)
+    // Estratégia automática do CAI (quando não assumiu manual)
+    const maxActions = inv.caiMaxActions || 1;
     if (!inv.manualActive && inv.targetType === 'pvp') {
       const elapsedPct = (inv.etaTotal - inv.etaRemaining) / Math.max(1, inv.etaTotal);
-      if (inv.autoPolicy === 'TARPIT' && elapsedPct >= 0.30 && inv.autoActionsUsed < 2 && inv.defRam >= 2 && nowMs >= inv.cd.tarpitUntil) {
+      if (inv.autoPolicy === 'TARPIT' && elapsedPct >= 0.30 && inv.autoActionsUsed < maxActions && inv.defRam >= 2 && nowMs >= inv.cd.tarpitUntil) {
         inv.defRam -= 2;
         inv.etaRemaining += 10;
         if (inv.etaRemaining > inv.etaTotal) inv.etaTotal = inv.etaRemaining;
         inv.cd.tarpitUntil = nowMs + 9000;
         inv.autoActionsUsed++;
-        inv.lastEffect = { text: '+10s AUTO-TARPIT', target: 'eta', at: nowMs };
-        inv.logs.push('AUTO-FIREWALL: TARPIT (+10s ETA)');
+        inv.lastEffect = { text: '+10s CAI-TARPIT', target: 'eta', at: nowMs };
+        inv.logs.push('CAI AUTOMÁTICO: TARPIT (+10s ETA)');
         if (inv.logs.length > 6) inv.logs.shift();
-      } else if (inv.autoPolicy === 'TRACE' && elapsedPct >= 0.25 && inv.autoActionsUsed < 2 && inv.defRam >= 2 && nowMs >= inv.cd.focusUntil) {
+      } else if (inv.autoPolicy === 'TRACE' && elapsedPct >= 0.25 && inv.autoActionsUsed < maxActions && inv.defRam >= 2 && nowMs >= inv.cd.focusUntil) {
         inv.defRam -= 2;
         inv.focusTraceUntil = nowMs + 6000;
         inv.cd.focusUntil = nowMs + 8000;
         inv.autoActionsUsed++;
-        inv.lastEffect = { text: '2× AUTO-TRACE', target: 'trace', at: nowMs };
-        inv.logs.push('AUTO-FIREWALL: FOCO TRACE (2×)');
+        inv.lastEffect = { text: '2× CAI-TRACE', target: 'trace', at: nowMs };
+        inv.logs.push('CAI AUTOMÁTICO: FOCO TRACE (2×)');
         if (inv.logs.length > 6) inv.logs.shift();
       }
     }
@@ -363,24 +368,19 @@ export function stepInvasion(inv, dtSeconds, nowMs = Date.now(), rng = Math.rand
     inv.status = 'finished';
     inv.outcome = {
       winner: 'firewall',
-      reason: inv.manualActive ? 'manual_trace' : 'auto_trace'
+      reason: inv.manualActive ? 'manual_trace' : 'cai_trace'
     };
-    inv.logs.push('TRACE 100%: Vetor rastreado!');
+    inv.logs.push(inv.manualActive ? 'TRACE 100%: Rastreado pelo Firewall!' : 'TRACE 100%: Rastreado pelo CAI Automático!');
     return inv;
   }
 
   if (inv.etaRemaining <= 0) {
     inv.status = 'finished';
-    if (inv.manualActive) {
-      inv.outcome = { winner: 'attacker', reason: 'manual_breach' };
-      inv.logs.push('ACCESS_GRANTED: ETA zerado!');
-    } else {
-      const roll = resolveAutoRoll(inv.attackerSnapshot, inv.defenderSnapshot, inv.vector, inv.activeModule, rng);
-      inv.outcome = roll.success
-        ? { winner: 'attacker', reason: 'auto_roll', roll }
-        : { winner: 'firewall', reason: 'auto_roll', roll };
-      inv.logs.push(roll.success ? 'AUTO_ROLL: Penetração OK' : 'AUTO_ROLL: Bloqueado');
-    }
+    inv.outcome = {
+      winner: 'attacker',
+      reason: inv.manualActive ? 'manual_breach' : 'cai_breach'
+    };
+    inv.logs.push('ACCESS_GRANTED: Penetração 100%!');
   }
 
   return inv;

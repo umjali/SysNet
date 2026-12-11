@@ -34,13 +34,14 @@ function backfillPlayer(p) {
   if (!Array.isArray(p.knownPlayers)) p.knownPlayers = [];
   if (!Array.isArray(p.firewallLogs)) p.firewallLogs = [];
   if (!p.autoPolicy) p.autoPolicy = 'EQUILIBRADO';
+  if (!p.caiLevel) p.caiLevel = 1;
   if (!p.revengeTargets) p.revengeTargets = {};
   if (!Array.isArray(p.history)) p.history = [];
 }
 
 function computeRowTier(p) {
-  const sum = (p.atkLevel || 1) + (p.defLevel || 1) + (p.sysLevel || 1);
-  return sum >= 14 ? 3 : sum >= 8 ? 2 : 1;
+  const sum = (p.atkLevel || 1) + (p.defLevel || 1) + (p.sysLevel || 1) + (p.caiLevel || 1);
+  return sum >= 17 ? 3 : sum >= 10 ? 2 : 1;
 }
 
 export async function loadState() {
@@ -185,6 +186,7 @@ export function authenticatePlayer(rawHandle, { pin, token } = {}) {
       atkLevel: 1,
       defLevel: 1,
       sysLevel: 1,
+      caiLevel: 1,
       defaultModule: 'BLOQUEIO',
       autoPolicy: 'EQUILIBRADO',
       shieldUntil: 0,

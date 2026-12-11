@@ -63,7 +63,7 @@ function buildPublicPlayer(p, nowMs = Date.now()) {
     stealthHidden: !!l.stealthHidden,
     investigated: !!l.investigated
   }));
-  const autoFinished = rawLogs.filter(l => l.mode === 'AUTO' && l.outcome !== 'ABORTADO');
+  const autoFinished = rawLogs.filter(l => (l.mode === 'CAI' || l.mode === 'AUTO') && l.outcome !== 'ABORTADO');
   const autoBlocked = autoFinished.filter(l => l.outcome === 'BLOQUEADO').length;
   const autoStats = {
     total: autoFinished.length,
@@ -78,6 +78,7 @@ function buildPublicPlayer(p, nowMs = Date.now()) {
     atkLevel: p.atkLevel,
     defLevel: p.defLevel,
     sysLevel: p.sysLevel,
+    caiLevel: p.caiLevel || 1,
     defaultModule: p.defaultModule,
     autoPolicy: p.autoPolicy || 'EQUILIBRADO',
     tier: tierInfo.tier,
@@ -141,8 +142,8 @@ function buildStateSnapshot(handle) {
   const inv = getPlayerInvasion(handle);
   let invasionView = null;
   if (inv) {
-    // Se for Stealth e ainda não deu o tempo de alerta, esconde do Firewall
-    if (inv.targetId === handle && nowMs < inv.stealthAlertAt) {
+    // Se for Stealth e ainda não deu o tempo de alerta, ou se delegou ao CAI, esconde do Firewall
+    if (inv.targetId === handle && (nowMs < inv.stealthAlertAt || inv.delegatedToCai)) {
       invasionView = null;
     } else {
       invasionView = sanitizeInvasionFor(inv, handle, nowMs);
@@ -175,14 +176,10 @@ function buildMySummary(inv, isAttacker) {
       repDelta: inv.outcome.attackerRepDelta ?? 0,
       crDelta: inv.outcome.attackerCrDelta ?? 0,
       headline: win
-        ? 'VITÓRIA · REDE INVADIDA'
-        : reason === 'auto_roll'
-        ? 'DERROTA · INVASÃO BLOQUEADA'
-        : 'DERROTA · VOCÊ FOI RASTREADO',
-      detail: reason === 'auto_roll'
-        ? `Rolagem ATK×DEF (${rollChance}% de chance) ${win ? 'passou pela defesa.' : 'foi bloqueada pelo Firewall.'}`
-        : win
-        ? 'Timer de penetração zerado antes do Trace.'
+        ? (reason === 'manual_breach' ? 'VITÓRIA · FIREWALL SUPERADO' : 'VITÓRIA · CAI SUPERADO')
+        : (reason === 'manual_trace' ? 'DERROTA · RASTREADO PELO FIREWALL' : 'DERROTA · RASTREADO PELO CAI AUTOMÁTICO'),
+      detail: win
+        ? 'Penetração chegou a 100% antes do Trace.'
         : 'Trace chegou a 100% antes da penetração concluir.'
     };
   } else {
@@ -193,13 +190,11 @@ function buildMySummary(inv, isAttacker) {
       repDelta: inv.outcome.firewallRepDelta ?? 0,
       crDelta: inv.outcome.firewallCrDelta ?? 0,
       headline: win
-        ? (reason === 'auto_roll' ? 'VITÓRIA · INVASÃO BLOQUEADA' : 'VITÓRIA · INVASOR RASTREADO')
+        ? (reason === 'manual_trace' ? 'VITÓRIA · INVASOR RASTREADO' : 'VITÓRIA · CAI AUTOMÁTICO RASTREOU')
         : 'DERROTA · SUA REDE FOI INVADIDA',
-      detail: reason === 'auto_roll'
-        ? `Rolagem ATK×DEF (${rollChance}% de chance do invasor) ${win ? 'foi segurada.' : 'rompeu sua defesa.'}${rev}`
-        : win
-        ? `Trace chegou a 100% no duelo manual.${rev}`
-        : 'O Vetor de Ataque zerou o timer de penetração.'
+      detail: win
+        ? `Trace chegou a 100% ${reason === 'manual_trace' ? 'no duelo manual' : 'pelo CAI Automático'}.${rev}`
+        : 'O Vetor de Ataque completou 100% de penetração.'
     };
   }
 }
@@ -229,6 +224,7 @@ function sanitizeInvasionFor(inv, handle, nowMs = Date.now()) {
     flow: isAttacker ? inv.flow : null,
     activeModule: (inv.deepRecon || !isAttacker || inv.manualActive) ? inv.activeModule : 'OCULTO',
     manualActive: inv.manualActive,
+    caiLevel: inv.defenderSnapshot?.caiLevel || 1,
     etaTotal: Math.ceil(inv.etaTotal),
     etaRemaining: computeRealEtaSeconds(inv),
     serverNowMs: nowMs,
@@ -339,7 +335,7 @@ function settleInvasion(inv) {
       timestamp: nowMs,
       attackerHandle: atk.handle,
       vector: inv.vector,
-      mode: inv.manualActive ? 'MANUAL' : 'AUTO',
+      mode: inv.manualActive ? 'MANUAL' : 'CAI',
       autoPolicy: inv.autoPolicy || 'EQUILIBRADO',
       myModule: inv.activeModule,
       outcome: winner === 'firewall' ? 'BLOQUEADO' : winner === 'attacker' ? 'INVADIDO' : 'ABORTADO',
@@ -372,7 +368,7 @@ setInterval(() => {
       settleInvasion(inv);
     } else {
       sendToHandle(inv.attackerHandle, { type: 'invasion_tick', data: sanitizeInvasionFor(inv, inv.attackerHandle, nowMs) });
-      if (inv.targetType === 'pvp' && nowMs >= inv.stealthAlertAt) {
+      if (inv.targetType === 'pvp' && nowMs >= inv.stealthAlertAt && !inv.delegatedToCai) {
         sendToHandle(inv.targetId, { type: 'invasion_tick', data: sanitizeInvasionFor(inv, inv.targetId, nowMs) });
       }
     }
@@ -415,7 +411,7 @@ app.post('/api/upgrade', (req, res) => {
   const { handle, track } = req.body || {};
   const p = getState().players[String(handle || '').toUpperCase()];
   if (!p) return res.status(404).json({ error: 'Jogador não encontrado.' });
-  if (!['atkLevel', 'defLevel', 'sysLevel'].includes(track)) return res.status(400).json({ error: 'Trilha inválida.' });
+  if (!['atkLevel', 'defLevel', 'sysLevel', 'caiLevel'].includes(track)) return res.status(400).json({ error: 'Trilha inválida.' });
 
   const cost = upgradeCost(p[track]);
   if (p.credits < cost) return res.status(400).json({ error: 'Créditos insuficientes.' });
@@ -521,9 +517,14 @@ function handleLiveAction(handle, type, action, payload = {}) {
     return { ok: true, finished: true, invasion: finishedView };
   }
 
+  if (type === 'firewall_action' && action === 'delegate_cai') {
+    sendToHandle(inv.targetId, { type: 'state', data: buildStateSnapshot(inv.targetId) });
+    return { ok: true, finished: false, invasion: null };
+  }
+
   const callerView = sanitizeInvasionFor(inv, handle, nowMs);
   sendToHandle(inv.attackerHandle, { type: 'invasion_tick', data: sanitizeInvasionFor(inv, inv.attackerHandle, nowMs) });
-  if (inv.targetType === 'pvp' && nowMs >= inv.stealthAlertAt) {
+  if (inv.targetType === 'pvp' && nowMs >= inv.stealthAlertAt && !inv.delegatedToCai) {
     sendToHandle(inv.targetId, { type: 'invasion_tick', data: sanitizeInvasionFor(inv, inv.targetId, nowMs) });
   }
   return { ok: true, finished: false, invasion: callerView };

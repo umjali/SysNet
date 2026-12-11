@@ -48,10 +48,9 @@ $$\text{ETA}_{\text{base}} = \text{clamp}(28 + \text{defLevel} \times 5 - \text{
   - `TARPIT` (`2 RAM`, cooldown `9s`): Injeta latência direta (`+10s` no ETA).
   - `FOCO TRACE` (`2 RAM`, cooldown `8s`): Dobra a taxa de Trace por `6s`.
 
-### 3.4 Resolução (Automático vs. Manual)
-- **Automático (`ATK × DEF`):** Se o Firewall não assumir manualmente antes do ETA zerar, roda:
-  $$P(\text{sucesso}) = \text{clamp}\left(\frac{\text{ATK}_{\text{ef}}}{\text{ATK}_{\text{ef}} + \text{DEF}_{\text{ef}}},\; 0.15,\; 0.90\right)$$
-  com modificador de `±25%` conforme o matchup.
+### 3.4 Resolução (CAI Automático vs. Manual)
+- **100% Penetração = Vitória Garantida:** Tanto contra o **CAI Automático** quanto contra o **Firewall Manual**, se o **Vetor de Ataque** levar a Penetração a `100%` (`ETA → 0`) antes do `Trace → 100%`, ele vence sem rolagem aleatória no final.
+- **CAI Automático (Defesa sem resposta):** Quando o defensor não responde (ou delega), o **CAI Automático** assume o combate em tempo real usando o nível **`caiLevel`** (escala a velocidade do Trace e libera até 3 ações automáticas de `TARPIT` ou `FOCO TRACE` conforme a estratégia escolhida).
 - **Manual (Ao Vivo):**
   - `ETA → 0` vence o **Vetor de Ataque** (`+REP`, `+CR`).
   - `Trace → 100%` vence o **Firewall** (`+REP` bônus + assinatura de IP para **Contra-ataque**).
@@ -59,15 +58,16 @@ $$\text{ETA}_{\text{base}} = \text{clamp}(28 + \text{defLevel} \times 5 - \text{
 ---
 
 ## 4. Progressão Linear & Balança de Tier
-- **Tier Automático:** Soma dos níveis nas 3 trilhas (`atkLevel + defLevel + sysLevel`):
-  - **Tier 1 (Básico):** Soma `3–7`
-  - **Tier 2 (Tático):** Soma `8–13`
-  - **Tier 3 (Sincronizado):** Soma `14+`
-- **Consequência de Build:** Subir apenas `Vetor de Ataque` sobe seu Tier, mas deixa seu `Firewall` fraco (ETA baixo para quem te ataca).
+- **Tier Automático:** Soma dos níveis nas 4 trilhas (`atkLevel + defLevel + sysLevel + caiLevel`):
+  - **Tier 1 (Básico):** Soma `4–9`
+  - **Tier 2 (Tático):** Soma `10–16`
+  - **Tier 3 (Sincronizado):** Soma `17+`
+- **Consequência de Build:** Subir apenas `Vetor de Ataque` sobe seu Tier, mas deixa seu `Firewall` e `CAI Automático` fracos.
 - **Trilhas Lineares:**
   1. **Vetor de Ataque:** Reduz ETA base e desbloqueia `STEALTH` (Lv 2), `PIVOTAR` (Lv 3), `ESCALONAR` (Lv 4), `MASCARAR` (Lv 5).
   2. **Firewall:** Aumenta ETA inimigo e desbloqueia `IDS` (Lv 2), `TARPIT` (Lv 3), `FOCO_TRACE` (Lv 4), `CAMADA_OCULTA` (Lv 5).
-  3. **Núcleo:** Aumenta `RAM` máxima (`4 + sysLevel`) e reduz o atraso de detecção contra `STEALTH`.
+  3. **CAI Automático:** Aumenta a velocidade de Trace do CAI (`0.65 + caiLevel × 0.14`) e libera mais ações automáticas (`1 → 2 → 3`).
+  4. **Núcleo:** Aumenta `RAM` máxima (`4 + sysLevel`), reduz o atraso de detecção contra `STEALTH` e libera Investigação Grátis no Lv 3.
 
 ---
 

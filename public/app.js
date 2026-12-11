@@ -505,11 +505,11 @@ function renderInvasion() {
         <div style="font-size:18px; font-weight:700;">${inv.attackerHandle} está invadindo sua rede</div>
         <div class="mono text-muted" style="font-size:12px;">ETA: 00:${String(inv.etaRemaining).padStart(2, '0')} · ${inv.clue}</div>
         <button id="btn-manual" class="btn btn-red">ASSUMIR FIREWALL MANUAL</button>
-        <button id="btn-auto" class="btn">DEIXAR NO AUTOMÁTICO (ATK × DEF)</button>
+        <button id="btn-auto" class="btn">DELEGAR AO CAI AUTOMÁTICO (Lv ${inv.caiLevel || 1})</button>
       </div>
     `;
     document.getElementById('btn-manual').onclick = () => sendWs({ type: 'firewall_action', action: 'assume_manual' });
-    document.getElementById('btn-auto').onclick = () => sendWs({ type: 'firewall_action', action: 'auto_now' });
+    document.getElementById('btn-auto').onclick = () => sendWs({ type: 'firewall_action', action: 'delegate_cai' });
     return;
   }
 
@@ -523,7 +523,7 @@ function renderInvasion() {
   appEl.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px;" class="mono">
       <span class="${accentClass}" style="font-weight:700;">
-        ${isAtk ? (inv.manualActive ? '⚠ FIREWALL AO VIVO' : 'VETOR DE ATAQUE') : 'FIREWALL MANUAL'}
+        ${isAtk ? (inv.manualActive ? '⚠ FIREWALL AO VIVO' : `VETOR DE ATAQUE · vs CAI Lv ${inv.caiLevel || 1}`) : 'FIREWALL MANUAL'}
       </span>
       <div style="display:flex; align-items:center; gap:8px;">
         <span class="text-muted">${isAtk ? inv.targetName : inv.attackerHandle}</span>
@@ -564,9 +564,7 @@ function renderInvasion() {
             <div class="bar-track"><div id="inv-pen-bar" class="bar-fill-cyan" style="width:${inv.progressPct}%"></div></div>
             <div class="mono text-muted" style="font-size:12px;">
               ${isAtk
-                ? (inv.manualActive
-                    ? 'Meta: zerar o timer antes do Trace → Vitória garantida'
-                    : `Meta: zerar o timer → Rolagem ATK×DEF (${inv.autoChance}% chance)`)
+                ? 'Meta: levar Penetração a 100% antes do Trace → Vitória garantida'
                 : 'Meta: levar Trace a 100% antes da Penetração completar'}
             </div>
           </div>
@@ -671,7 +669,7 @@ function renderInvasion() {
     bodyHtml = `
       <div class="card mono" style="display:flex; justify-content:space-between; align-items:center; font-size:12px;">
         <div>
-          <div class="text-muted">AUTO-FIREWALL</div>
+          <div class="text-muted">CAI AUTOMÁTICO</div>
           <strong>${st.blocked}/${st.total} bloqueios (${st.rate}%)</strong>
         </div>
         <div style="text-align:right;">
@@ -694,7 +692,7 @@ function renderInvasion() {
                 <span class="${outColor}" style="font-weight:700;">${l.outcome}</span>
               </div>
               <div class="mono text-muted" style="font-size:12px; display:flex; justify-content:space-between;">
-                <span>${l.mode}${l.mode === 'AUTO' && l.autoPolicy ? ` [${l.autoPolicy}]` : ''} · ${l.myModule}${l.rollChance !== null ? ` (${l.rollChance}%)` : ''}</span>
+                <span>${l.mode}${(l.mode === 'CAI' || l.mode === 'AUTO') && l.autoPolicy ? ` [${l.autoPolicy}]` : ''} · ${l.myModule}</span>
                 <span>${repStr}${crStr}</span>
               </div>
               ${l.stealthHidden ? `
@@ -809,6 +807,7 @@ function renderHub() {
     const tracks = [
       { key: 'atkLevel', name: 'VETOR DE ATAQUE', desc: 'Reduz ETA base e libera vetores' },
       { key: 'defLevel', name: 'FIREWALL', desc: 'Aumenta ETA inimigo e libera módulos' },
+      { key: 'caiLevel', name: 'CAI AUTOMÁTICO', desc: 'Aumenta Trace e ações do CAI quando você não responde' },
       { key: 'sysLevel', name: 'NÚCLEO', desc: 'Aumenta RAM, detecta Stealth e libera Investigação Grátis no Lv 3' }
     ];
     bodyHtml = `
@@ -839,7 +838,7 @@ function renderHub() {
         <div class="text-muted" style="font-size:12px;">${MODULE_DESC[me.defaultModule] || ''}</div>
       </div>
       <div class="card" style="display:flex; flex-direction:column; gap:8px;">
-        <div class="mono text-muted" style="font-size:12px;">ESTRATÉGIA AUTO-FIREWALL</div>
+        <div class="mono text-muted" style="font-size:12px;">ESTRATÉGIA DO CAI AUTOMÁTICO</div>
         <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
           ${[
             { id: 'EQUILIBRADO', label: 'EQUILIBRADO' },
@@ -858,7 +857,7 @@ function renderHub() {
     bodyHtml = `
       <div class="card mono" style="display:flex; justify-content:space-between; align-items:center; font-size:12px;">
         <div>
-          <div class="text-muted">AUTO-FIREWALL</div>
+          <div class="text-muted">CAI AUTOMÁTICO</div>
           <strong>${st.blocked}/${st.total} bloqueios (${st.rate}%)</strong>
         </div>
         <div style="text-align:right;">
@@ -881,7 +880,7 @@ function renderHub() {
                 <span class="${outColor}" style="font-weight:700;">${l.outcome}</span>
               </div>
               <div class="mono text-muted" style="font-size:12px; display:flex; justify-content:space-between;">
-                <span>${l.mode}${l.mode === 'AUTO' && l.autoPolicy ? ` [${l.autoPolicy}]` : ''} · ${l.myModule}${l.rollChance !== null ? ` (${l.rollChance}%)` : ''}</span>
+                <span>${l.mode}${(l.mode === 'CAI' || l.mode === 'AUTO') && l.autoPolicy ? ` [${l.autoPolicy}]` : ''} · ${l.myModule}</span>
                 <span>${repStr}${crStr}</span>
               </div>
               ${l.stealthHidden ? `
@@ -936,7 +935,7 @@ function renderHub() {
           <div class="text-muted">RESUMO DA REDE</div>
           <div style="display:flex; justify-content:space-between;"><span>Balança</span><strong>${me.balance}</strong></div>
           <div style="display:flex; justify-content:space-between;"><span>Firewall Padrão</span><strong>${me.defaultModule} · ${me.autoPolicy || 'EQUILIBRADO'}</strong></div>
-          <div style="display:flex; justify-content:space-between;"><span>Auto-Firewall</span><strong>${me.autoStats.blocked}/${me.autoStats.total} (${me.autoStats.rate}%)</strong></div>
+          <div style="display:flex; justify-content:space-between;"><span>CAI Automático</span><strong>${me.autoStats.blocked}/${me.autoStats.total} (${me.autoStats.rate}%)</strong></div>
         </div>
         <div class="card" style="display:flex; flex-direction:column; gap:8px;">
           <div class="mono text-muted" style="font-size:12px;">GUIA DE HABILIDADES</div>
@@ -1012,8 +1011,8 @@ const TUTORIAL_STEPS = [
     body: 'Não existe spam de clique — tudo gira em torno do <strong>ETA (tempo até penetração)</strong>.<br><br>• <strong>Matchup:</strong> <span class="mono">BRUTE &gt; IDS · EXPLOIT &gt; BLOQUEIO · STEALTH &gt; HONEYPOT</span>.<br>• Use <strong>Marchas (G1/G2/G3)</strong>, <strong>PIVOTAR</strong>, <strong>BLEFE</strong> (pista falsa) ou <strong>ABORTAR (3s)</strong> para escapar sem perder REP.'
   },
   {
-    title: '3. Firewall: Auto vs. Manual',
-    body: 'Quando te atacarem, a tela fica vermelha. Você pode deixar no <strong>Automático</strong> (seguindo sua estratégia <em>Equilibrado</em>, <em>Tarpit</em> ou <em>Trace</em>) ou <strong>Assumir Manual</strong>.<br><br>Ataques <strong>STEALTH</strong> deixam origem oculta na aba <strong>LOGS</strong> — investigue por 25 CR (ou grátis no Núcleo Lv 3).'
+    title: '3. Firewall: CAI Automático vs. Manual',
+    body: 'Quando te atacarem, a tela fica vermelha. Você pode delegar ao <strong>CAI Automático</strong> (que segue sua estratégia e escala com o nível do CAI) ou <strong>Assumir Manual</strong>.<br><br>Ataques <strong>STEALTH</strong> deixam origem oculta na aba <strong>LOGS</strong> — investigue por 25 CR (ou grátis no Núcleo Lv 3).'
   },
   {
     title: '4. Tier Automático & 1ª Missão',
