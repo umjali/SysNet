@@ -1,19 +1,24 @@
+import { initBgCode, setBgMode } from './bg.js';
+
 const appEl = document.getElementById('app');
 
 const state = {
   handle: localStorage.getItem('sysnet_handle') || '',
   token: localStorage.getItem('sysnet_token') || '',
   soundEnabled: localStorage.getItem('sysnet_sound') !== 'off',
-  tab: 'rede', // 'rede' | 'upgrades' | 'ranking'
+  tab: 'rede', // 'rede' | 'upgrades' | 'logs' | 'ranking'
   snapshot: null,
   reconTarget: null, // { type, data }
   reconVector: 'EXPLOIT',
   deepRecon: false,
   invasion: null,
   lastResult: null,
+  tutorialStep: null, // 0..3 quando aberto
   errorMsg: '',
   ws: null
 };
+
+initBgCode();
 
 let audioCtx = null;
 
@@ -151,6 +156,9 @@ async function doLogin(handleInput, pinInput = '', tokenInput = '') {
     localStorage.setItem('sysnet_token', state.token);
     state.snapshot = data;
     state.invasion = data.invasion;
+    if (!data.invasion && localStorage.getItem('sysnet_tut_' + state.handle) !== 'done') {
+      state.tutorialStep = 0;
+    }
     connectWs();
     render();
   } catch (err) {
@@ -643,6 +651,7 @@ function renderHub() {
         <button id="btn-sound" class="btn mono">${state.soundEnabled ? 'SOM: ON' : 'SOM: OFF'}</button>
         <button id="btn-notif" class="btn mono">${!('Notification' in window) ? 'ALERTAS: N/A' : Notification.permission === 'granted' ? 'ALERTAS: ON' : Notification.permission === 'denied' ? 'ALERTAS: BLOQ' : 'ATIVAR ALERTAS'}</button>
       </div>
+      <button id="btn-tutorial" class="btn mono">REVER TUTORIAL</button>
       <button id="btn-logout" class="btn mono text-muted" style="margin-top:auto;">TROCAR APELIDO</button>
     `;
   }
@@ -699,15 +708,91 @@ function renderHub() {
   };
   const notifBtn = document.getElementById('btn-notif');
   if (notifBtn) notifBtn.onclick = requestNotifPermission;
+  const tutBtn = document.getElementById('btn-tutorial');
+  if (tutBtn) tutBtn.onclick = () => { state.tutorialStep = 0; render(); };
   const logoutBtn = document.getElementById('btn-logout');
   if (logoutBtn) logoutBtn.onclick = logout;
 }
 
+const TUTORIAL_STEPS = [
+  {
+    title: '1. O Loop do SysNet',
+    body: 'Você alterna entre dois papéis: <strong class="text-cyan">Vetor de Ataque</strong> (Ciano) e <strong class="text-red">Firewall</strong> (Vermelho).<br><br>• <strong>PvP:</strong> rouba 35% dos CR do alvo e dá muito REP. Quem junta muito CR vira <strong>[ALVO VALIOSO]</strong>.<br>• <strong>PvE:</strong> nós seguros para farmar CR sem risco de contra-ataque.'
+  },
+  {
+    title: '2. Relógio ETA & Marchas',
+    body: 'Não existe spam de clique — tudo gira em torno do <strong>ETA (tempo até penetração)</strong>.<br><br>• <strong>Matchup:</strong> <span class="mono">BRUTE &gt; IDS · EXPLOIT &gt; BLOQUEIO · STEALTH &gt; HONEYPOT</span>.<br>• Use <strong>Marchas (G1/G2/G3)</strong>, <strong>PIVOTAR</strong>, <strong>BLEFE</strong> (pista falsa) ou <strong>ABORTAR (3s)</strong> para escapar sem perder REP.'
+  },
+  {
+    title: '3. Firewall: Auto vs. Manual',
+    body: 'Quando te atacarem, a tela fica vermelha. Você pode deixar no <strong>Automático</strong> (seguindo sua estratégia <em>Equilibrado</em>, <em>Tarpit</em> ou <em>Trace</em>) ou <strong>Assumir Manual</strong>.<br><br>Ataques <strong>STEALTH</strong> deixam origem oculta na aba <strong>LOGS</strong> — investigue por 25 CR (ou grátis no Núcleo Lv 3).'
+  },
+  {
+    title: '4. Tier Automático & 1ª Missão',
+    body: 'Seu <strong>Tier</strong> sobe sozinho pela soma dos upgrades (Ataque + Firewall + Núcleo).<br><br>Se subir só Ataque, seu Firewall fica de papel para outros do mesmo Tier. Quer fazer seu primeiro ataque de treino agora?'
+  }
+];
+
+function closeTutorial(launchFirstMission = false) {
+  if (state.handle) localStorage.setItem('sysnet_tut_' + state.handle, 'done');
+  state.tutorialStep = null;
+  if (launchFirstMission && state.snapshot?.pveTargets?.length) {
+    state.tab = 'rede';
+    state.reconTarget = { type: 'pve', data: state.snapshot.pveTargets[0] };
+    state.reconVector = state.snapshot.me.unlockedVectors[0];
+    state.deepRecon = false;
+  }
+  render();
+}
+
+function renderTutorialOverlay() {
+  if (state.tutorialStep === null || state.invasion) return;
+  const step = TUTORIAL_STEPS[state.tutorialStep];
+  const isLast = state.tutorialStep === TUTORIAL_STEPS.length - 1;
+  const overlay = document.createElement('div');
+  overlay.className = 'tutorial-overlay';
+  overlay.innerHTML = `
+    <div class="card" style="width:100%; max-width:390px; display:flex; flex-direction:column; gap:14px; padding:18px;">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <div class="tutorial-dots">
+          ${TUTORIAL_STEPS.map((_, i) => `<span class="tutorial-dot ${i === state.tutorialStep ? 'active' : ''}"></span>`).join('')}
+        </div>
+        <button id="tut-skip" class="mono text-muted" style="background:none; border:none; font-size:12px; cursor:pointer;">PULAR</button>
+      </div>
+      <div style="font-size:16px; font-weight:800;">${step.title}</div>
+      <div style="font-size:13px; line-height:1.5; color:var(--muted);">${step.body}</div>
+      <div style="display:flex; gap:8px; margin-top:4px;">
+        ${state.tutorialStep > 0 ? `<button id="tut-prev" class="btn mono" style="flex:1;">VOLTAR</button>` : ''}
+        ${isLast
+          ? `<button id="tut-hub" class="btn mono" style="flex:1;">IR PRO HUB</button><button id="tut-mission" class="btn btn-primary mono" style="flex:1.4;">1ª MISSÃO (PvE)</button>`
+          : `<button id="tut-next" class="btn btn-primary mono" style="flex:1;">PRÓXIMO</button>`}
+      </div>
+    </div>
+  `;
+  appEl.appendChild(overlay);
+  overlay.querySelector('#tut-skip').onclick = () => closeTutorial(false);
+  const prev = overlay.querySelector('#tut-prev');
+  if (prev) prev.onclick = () => { state.tutorialStep--; render(); };
+  const next = overlay.querySelector('#tut-next');
+  if (next) next.onclick = () => { state.tutorialStep++; render(); };
+  const hub = overlay.querySelector('#tut-hub');
+  if (hub) hub.onclick = () => closeTutorial(false);
+  const mission = overlay.querySelector('#tut-mission');
+  if (mission) mission.onclick = () => closeTutorial(true);
+}
+
 function render() {
+  if (state.invasion) {
+    setBgMode(state.invasion.role === 'firewall' || state.invasion.manualActive ? 'firewall' : 'attack');
+  } else {
+    setBgMode('neutral');
+  }
+
   if (!state.handle || !state.snapshot) return renderLogin();
   if (state.invasion) return renderInvasion();
   if (state.lastResult) return renderResult();
-  return renderHub();
+  renderHub();
+  renderTutorialOverlay();
 }
 
 if (state.handle && state.token) {
