@@ -1,0 +1,717 @@
+const appEl = document.getElementById('app');
+
+const state = {
+  handle: localStorage.getItem('sysnet_handle') || '',
+  token: localStorage.getItem('sysnet_token') || '',
+  soundEnabled: localStorage.getItem('sysnet_sound') !== 'off',
+  tab: 'rede', // 'rede' | 'upgrades' | 'ranking'
+  snapshot: null,
+  reconTarget: null, // { type, data }
+  reconVector: 'EXPLOIT',
+  deepRecon: false,
+  invasion: null,
+  lastResult: null,
+  errorMsg: '',
+  ws: null
+};
+
+let audioCtx = null;
+
+function unlockAudio() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!audioCtx) audioCtx = new Ctx();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  } catch {}
+}
+
+document.addEventListener('pointerdown', unlockAudio, { once: true });
+
+function playTone(kind) {
+  if (!state.soundEnabled || !audioCtx) return;
+  try {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const now = audioCtx.currentTime;
+    const seq = kind === 'alert'
+      ? [[880, 0, 0.11], [660, 0.13, 0.11], [880, 0.26, 0.14]]
+      : kind === 'win'
+      ? [[523, 0, 0.09], [784, 0.11, 0.14]]
+      : kind === 'tick'
+      ? [[640, 0, 0.06]]
+      : [[300, 0, 0.12], [220, 0.14, 0.16]];
+
+    for (const [freq, offset, dur] of seq) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(freq, now + offset);
+      gain.gain.setValueAtTime(0.001, now + offset);
+      gain.gain.exponentialRampToValueAtTime(0.12, now + offset + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + dur);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + dur + 0.02);
+    }
+  } catch {}
+}
+
+async function requestNotifPermission() {
+  if (!('Notification' in window)) return;
+  if (Notification.permission === 'default') {
+    await Notification.requestPermission();
+    render();
+  }
+}
+
+function showBrowserNotification(title, body, tag) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  try {
+    new Notification(title, { body, tag, renotify: true });
+  } catch {}
+}
+
+async function api(path, body = null) {
+  const opts = body
+    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+    : { method: 'GET' };
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Erro na requisição');
+  return data;
+}
+
+function connectWs() {
+  if (!state.handle) return;
+  if (state.ws) state.ws.close();
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${location.host}/ws?handle=${encodeURIComponent(state.handle)}`);
+  state.ws = ws;
+
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'state') {
+      state.snapshot = msg.data;
+      if (msg.data.invasion) state.invasion = msg.data.invasion;
+      render();
+    } else if (msg.type === 'invasion_tick') {
+      const prev = state.invasion;
+      state.invasion = msg.data;
+      state.lastResult = null;
+      if (!prev && msg.data.role === 'firewall') {
+        playTone('alert');
+        if (navigator.vibrate) navigator.vibrate([160, 70, 160, 70, 220]);
+        showBrowserNotification(
+          'SysNet · ALERTA DE INVASÃO',
+          `${msg.data.attackerHandle} está invadindo sua rede! ETA ${msg.data.etaRemaining}s`,
+          msg.data.id
+        );
+      } else if (prev && msg.data.role === 'attacker' && !prev.manualActive && msg.data.manualActive) {
+        playTone('alert');
+        if (navigator.vibrate) navigator.vibrate([120, 50, 120]);
+      }
+      render();
+    } else if (msg.type === 'invasion_end') {
+      const won = (msg.data.role === 'attacker' && msg.data.outcome?.winner === 'attacker') ||
+                  (msg.data.role === 'firewall' && msg.data.outcome?.winner === 'firewall');
+      playTone(won ? 'win' : 'fail');
+      state.invasion = null;
+      state.lastResult = msg.data;
+      render();
+    } else if (msg.type === 'error') {
+      state.errorMsg = msg.message;
+      render();
+      setTimeout(() => { state.errorMsg = ''; render(); }, 2500);
+    }
+  };
+
+  ws.onclose = () => {
+    setTimeout(() => { if (state.handle) connectWs(); }, 2000);
+  };
+}
+
+function sendWs(payload) {
+  if (state.ws && state.ws.readyState === 1) {
+    state.ws.send(JSON.stringify(payload));
+  }
+}
+
+async function doLogin(handleInput, pinInput = '', tokenInput = '') {
+  try {
+    state.errorMsg = '';
+    const data = await api('/api/login', {
+      handle: handleInput,
+      pin: pinInput,
+      token: tokenInput
+    });
+    state.handle = data.me.handle;
+    state.token = data.token;
+    localStorage.setItem('sysnet_handle', state.handle);
+    localStorage.setItem('sysnet_token', state.token);
+    state.snapshot = data;
+    state.invasion = data.invasion;
+    connectWs();
+    render();
+  } catch (err) {
+    if (tokenInput) {
+      localStorage.removeItem('sysnet_handle');
+      localStorage.removeItem('sysnet_token');
+      state.handle = '';
+      state.token = '';
+    }
+    state.errorMsg = err.message;
+    render();
+  }
+}
+
+function logout() {
+  localStorage.removeItem('sysnet_handle');
+  localStorage.removeItem('sysnet_token');
+  state.handle = '';
+  state.token = '';
+  state.snapshot = null;
+  state.invasion = null;
+  if (state.ws) state.ws.close();
+  render();
+}
+
+function calcPreviewEta() {
+  const me = state.snapshot.me;
+  const t = state.reconTarget.data;
+  const raw = Math.max(14, Math.min(75, 28 + t.defLevel * 5 - me.atkLevel * 3));
+  const factor = state.reconVector === 'BRUTE' ? 0.8 : state.reconVector === 'STEALTH' ? 1.25 : 1.0;
+  return Math.round(raw * factor * (state.deepRecon ? 0.85 : 1.0));
+}
+
+async function startInvasion() {
+  try {
+    const t = state.reconTarget;
+    const res = await api('/api/attack', {
+      handle: state.handle,
+      targetType: t.type,
+      targetId: t.type === 'pve' ? t.data.id : t.data.handle,
+      vector: state.reconVector,
+      deepRecon: state.deepRecon
+    });
+    state.reconTarget = null;
+    state.invasion = res.invasion;
+    render();
+  } catch (err) {
+    state.errorMsg = err.message;
+    render();
+  }
+}
+
+async function buyUpgrade(track) {
+  try {
+    state.snapshot = await api('/api/upgrade', { handle: state.handle, track });
+    render();
+  } catch (err) {
+    state.errorMsg = err.message;
+    render();
+  }
+}
+
+async function setDefaultModule(mod) {
+  try {
+    state.snapshot = await api('/api/defense-default', { handle: state.handle, module: mod });
+    render();
+  } catch (err) {
+    state.errorMsg = err.message;
+    render();
+  }
+}
+
+async function setAutoPolicy(policy) {
+  try {
+    state.snapshot = await api('/api/defense-policy', { handle: state.handle, policy });
+    render();
+  } catch (err) {
+    state.errorMsg = err.message;
+    render();
+  }
+}
+
+async function investigateLog(logId) {
+  try {
+    state.snapshot = await api('/api/investigate', { handle: state.handle, logId });
+    render();
+  } catch (err) {
+    state.errorMsg = err.message;
+    render();
+  }
+}
+
+function renderLogin() {
+  appEl.innerHTML = `
+    <div style="margin:auto 0; display:flex; flex-direction:column; gap:12px;">
+      <div class="mono text-muted" style="font-size:12px;">SYSNET // PLAYTEST</div>
+      <h1 style="margin:0; font-size:24px;">Conectar à Rede</h1>
+      <p class="text-muted" style="margin:0; font-size:13px;">Primeiro acesso? Escolha um apelido e defina um PIN de 4 dígitos.</p>
+      <input id="login-input" type="text" maxlength="14" placeholder="APELIDO (EX: KIRA_07)" class="card mono" style="color:var(--text); font-size:15px; outline:none;" />
+      <input id="pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="PIN (4 DÍGITOS)" class="card mono" style="color:var(--text); font-size:15px; outline:none;" />
+      ${state.errorMsg ? `<div class="text-red mono" style="font-size:12px;">${state.errorMsg}</div>` : ''}
+      <button id="login-btn" class="btn btn-primary">ENTRAR</button>
+    </div>
+  `;
+  const submit = () => doLogin(
+    document.getElementById('login-input').value,
+    document.getElementById('pin-input').value
+  );
+  document.getElementById('login-btn').onclick = submit;
+  document.getElementById('pin-input').onkeydown = (e) => { if (e.key === 'Enter') submit(); };
+}
+
+function renderInvasion() {
+  const inv = state.invasion;
+  const isAtk = inv.role === 'attacker';
+  const isDanger = !isAtk || inv.manualActive;
+  const accentClass = isDanger ? 'text-red' : 'text-cyan';
+  const borderClass = isDanger ? 'mode-firewall' : 'mode-attack';
+
+  if (!isAtk && !inv.manualActive) {
+    appEl.innerHTML = `
+      <div class="card mode-firewall" style="margin:auto 0; text-align:center; display:flex; flex-direction:column; gap:14px; padding:20px;">
+        <div class="mono text-red" style="font-size:12px; font-weight:700;">● ALERTA DE INVASÃO</div>
+        <div style="font-size:18px; font-weight:700;">${inv.attackerHandle} está invadindo sua rede</div>
+        <div class="mono text-muted" style="font-size:12px;">ETA: 00:${String(inv.etaRemaining).padStart(2, '0')} · ${inv.clue}</div>
+        <button id="btn-manual" class="btn btn-red">ASSUMIR FIREWALL MANUAL</button>
+        <button id="btn-auto" class="btn">DEIXAR NO AUTOMÁTICO (ATK × DEF)</button>
+      </div>
+    `;
+    document.getElementById('btn-manual').onclick = () => sendWs({ type: 'firewall_action', action: 'assume_manual' });
+    document.getElementById('btn-auto').onclick = () => sendWs({ type: 'firewall_action', action: 'auto_now' });
+    return;
+  }
+
+  appEl.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px;" class="mono">
+      <span class="${accentClass}" style="font-weight:700;">
+        ${isAtk ? (inv.manualActive ? '⚠ FIREWALL AO VIVO' : 'VETOR DE ATAQUE') : 'FIREWALL MANUAL'}
+      </span>
+      <span class="text-muted">${isAtk ? inv.targetName : inv.attackerHandle}</span>
+    </div>
+
+    <div class="card ${borderClass}" style="text-align:center; padding:16px 12px;">
+      <div class="mono text-muted" style="font-size:12px;">TEMPO ATÉ PENETRAÇÃO (ETA) · ${inv.speedMult}×</div>
+      <div class="mono ${accentClass}" style="font-size:40px; font-weight:800; line-height:1.1; margin:4px 0;">
+        00:${String(inv.etaRemaining).padStart(2, '0')}
+      </div>
+      <div class="mono text-muted" style="font-size:12px;">
+        ${isAtk ? `VETOR: ${inv.vector} · FLUXO: ${inv.flow}` : `MÓDULO: ${inv.activeModule}`}
+      </div>
+      ${inv.activeEffect?.target === 'eta' ? `<div class="mono fx-badge ${accentClass}">${inv.activeEffect.text}</div>` : ''}
+      ${!isAtk ? `<div class="mono" style="font-size:12px; margin-top:6px;">${inv.clue}</div>` : ''}
+    </div>
+
+    <div style="display:flex; flex-direction:column; gap:8px;">
+      <div style="display:flex; flex-direction:column; gap:4px;">
+        <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono">
+          <span class="text-cyan">PENETRAÇÃO ${isAtk && inv.bluffRemaining > 0 ? `<span class="text-amber">· BLEFE ${inv.bluffVector} (${inv.bluffRemaining}s)</span>` : ''}</span>
+          <span>${inv.progressPct}%</span>
+        </div>
+        <div class="bar-track"><div class="bar-fill-cyan" style="width:${inv.progressPct}%"></div></div>
+        <div class="mono text-muted" style="font-size:12px;">
+          ${isAtk
+            ? (inv.manualActive
+                ? 'Meta: zerar o timer antes do Trace → Vitória garantida'
+                : `Meta: zerar o timer → Rolagem ATK×DEF (${inv.autoChance}% chance)`)
+            : 'Meta: levar Trace a 100% antes da Penetração completar'}
+        </div>
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:4px;">
+        <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono">
+          <span class="text-red" style="${inv.focusTraceRemaining > 0 ? 'font-weight:800;' : ''}">${inv.focusTraceRemaining > 0 ? `TRACE · 2× FOCO (${inv.focusTraceRemaining}s)` : 'TRACE'}</span>
+          <span>${inv.trace}%</span>
+        </div>
+        <div class="bar-track ${inv.focusTraceRemaining > 0 ? 'bar-glow-red' : ''}"><div class="bar-fill-red" style="width:${inv.trace}%"></div></div>
+      </div>
+    </div>
+
+    <div class="card mono" style="font-size:12px; color:var(--muted); min-height:74px; display:flex; flex-direction:column; justify-content:flex-end; gap:3px;">
+      ${inv.logs.map(l => `<div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">&gt; ${l}</div>`).join('')}
+    </div>
+
+    ${state.errorMsg ? `<div class="text-red mono" style="font-size:12px;">${state.errorMsg}</div>` : ''}
+
+    <div style="margin-top:auto; display:flex; flex-direction:column; gap:8px;">
+      <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono text-muted">
+        <span>RAM</span>
+        <span class="${accentClass}" style="font-weight:700;">${inv.ram}/${inv.maxRam}</span>
+      </div>
+      ${isAtk ? `
+        <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono text-muted">
+          <span>MARCHA (GEAR)</span>
+          <span>${inv.cd.flow > 0 ? 'LOCK ' + inv.cd.flow + 's' : 'TROCA: -1 RAM'}</span>
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
+          ${[
+            { id: 'MASCARAR', title: 'G1 · MASCARAR', sub: '0.6× · -Trace' },
+            { id: 'PADRÃO', title: 'G2 · PADRÃO', sub: '1.0× · Normal' },
+            { id: 'ESCALONAR', title: 'G3 · ESCALONAR', sub: '1.6× · +Trace' }
+          ].map(g => {
+            const active = inv.flow === g.id;
+            const disabled = active || inv.cd.flow > 0 || inv.ram < 1;
+            return `
+              <button data-flow="${g.id}" class="btn mono act-gear ${active ? `${borderClass} ${accentClass}` : ''}" ${disabled ? 'disabled' : ''}>
+                ${g.title}<br><span class="text-muted" style="font-weight:400;">${g.sub}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
+          <button id="act-pivot" class="btn mono" ${inv.cd.pivot > 0 || inv.ram < 2 ? 'disabled' : ''}>
+            PIVOTAR<br><span class="text-muted" style="font-weight:400;">${inv.cd.pivot > 0 ? inv.cd.pivot + 's' : '-2 RAM'}</span>
+          </button>
+          <button id="act-bluff" class="btn mono" ${inv.cd.bluff > 0 || inv.ram < 1 ? 'disabled' : ''}>
+            BLEFE<br><span class="text-muted" style="font-weight:400;">${inv.cd.bluff > 0 ? inv.cd.bluff + 's' : '-1 RAM'}</span>
+          </button>
+          <button id="act-abort" class="btn mono text-red" ${inv.abortRemaining > 0 ? 'disabled' : ''}>
+            ${inv.abortRemaining > 0 ? `LIMPANDO ${inv.abortRemaining}s` : 'ABORTAR<br><span class="text-muted" style="font-weight:400;">3s canal</span>'}
+          </button>
+        </div>
+      ` : `
+        <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
+          ${['BLOQUEIO', 'HONEYPOT', 'IDS'].map(m => `
+            <button data-mod="${m}" class="btn mono act-mod ${inv.activeModule === m ? 'mode-firewall text-red' : ''}" ${inv.cd.posture > 0 ? 'disabled' : ''}>
+              ${m}<br><span class="text-muted" style="font-weight:400;">${inv.cd.posture > 0 ? inv.cd.posture + 's' : 'LOCK 5s'}</span>
+            </button>
+          `).join('')}
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+          <button id="act-tarpit" class="btn mono" ${inv.cd.tarpit > 0 || inv.ram < 2 ? 'disabled' : ''}>
+            TARPIT +10s · ${inv.cd.tarpit > 0 ? inv.cd.tarpit + 's' : '-2 RAM'}
+          </button>
+          <button id="act-focus" class="btn btn-red mono" ${inv.cd.focus > 0 || inv.ram < 2 ? 'disabled' : ''}>
+            FOCO TRACE · ${inv.cd.focus > 0 ? inv.cd.focus + 's' : '-2 RAM'}
+          </button>
+        </div>
+      `}
+    </div>
+  `;
+
+  if (isAtk) {
+    document.querySelectorAll('.act-gear').forEach(btn => {
+      btn.onclick = () => sendWs({ type: 'attacker_action', action: 'flow', payload: { flow: btn.dataset.flow } });
+    });
+    document.getElementById('act-pivot').onclick = () => sendWs({ type: 'attacker_action', action: 'pivot' });
+    document.getElementById('act-bluff').onclick = () => sendWs({ type: 'attacker_action', action: 'bluff' });
+    document.getElementById('act-abort').onclick = () => sendWs({ type: 'attacker_action', action: 'abort' });
+  } else if (state.tab === 'logs') {
+    const logs = me.firewallLogs || [];
+    const st = me.autoStats || { total: 0, blocked: 0, rate: 0 };
+    bodyHtml = `
+      <div class="card mono" style="display:flex; justify-content:space-between; align-items:center; font-size:12px;">
+        <div>
+          <div class="text-muted">AUTO-FIREWALL</div>
+          <strong>${st.blocked}/${st.total} bloqueios (${st.rate}%)</strong>
+        </div>
+        <div style="text-align:right;">
+          <div class="text-muted">MÓDULO PADRÃO</div>
+          <strong>${me.defaultModule}</strong>
+        </div>
+      </div>
+      <div class="mono text-muted" style="font-size:12px;">ATAQUES RECEBIDOS</div>
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        ${logs.length === 0 ? `<div class="card mono text-muted" style="font-size:12px;">Nenhum ataque registrado ainda.</div>` : ''}
+        ${logs.map(l => {
+          const outColor = l.outcome === 'BLOQUEADO' ? 'text-green' : l.outcome === 'INVADIDO' ? 'text-red' : 'text-amber';
+          const who = l.stealthHidden ? '<span class="text-amber">ORIGEM OCULTA</span>' : `<strong>${l.attackerHandle}</strong>`;
+          const repStr = l.repDelta > 0 ? `+${l.repDelta} REP` : `${l.repDelta} REP`;
+          const crStr = l.crDelta > 0 ? ` · +${l.crDelta} CR` : l.crDelta < 0 ? ` · ${l.crDelta} CR` : '';
+          return `
+            <div class="card" style="display:flex; flex-direction:column; gap:6px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; font-size:13px;" class="mono">
+                <span>${who} <span class="text-muted">· ${l.vector}</span></span>
+                <span class="${outColor}" style="font-weight:700;">${l.outcome}</span>
+              </div>
+              <div class="mono text-muted" style="font-size:12px; display:flex; justify-content:space-between;">
+                <span>${l.mode}${l.mode === 'AUTO' && l.autoPolicy ? ` [${l.autoPolicy}]` : ''} · ${l.myModule}${l.rollChance !== null ? ` (${l.rollChance}%)` : ''}</span>
+                <span>${repStr}${crStr}</span>
+              </div>
+              ${l.stealthHidden ? `
+                <button data-inv="${l.id}" class="btn btn-primary mono inv-btn" ${!me.freeInvestigation && me.credits < 25 ? 'disabled' : ''}>
+                  ${me.freeInvestigation ? 'INVESTIGAR (GRÁTIS · NÚCLEO Lv 3)' : 'INVESTIGAR ORIGEM (-25 CR)'}
+                </button>
+              ` : ''}
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  } else {
+    document.querySelectorAll('.act-mod').forEach(btn => {
+      btn.onclick = () => sendWs({ type: 'firewall_action', action: 'posture', payload: { module: btn.dataset.mod } });
+    });
+    document.getElementById('act-tarpit').onclick = () => sendWs({ type: 'firewall_action', action: 'tarpit' });
+    document.getElementById('act-focus').onclick = () => sendWs({ type: 'firewall_action', action: 'focus_trace' });
+  }
+}
+
+function renderResult() {
+  const r = state.lastResult;
+  const s = r.mySummary || { didWin: 'aborted', repDelta: 0, crDelta: 0, headline: 'OPERAÇÃO ENCERRADA', detail: '' };
+  const isWin = s.didWin === 'win';
+  const isLoss = s.didWin === 'loss';
+  const colorCls = isWin ? 'text-green' : isLoss ? 'text-red' : 'text-amber';
+  const borderCls = isWin ? 'border-green' : isLoss ? 'mode-firewall' : 'border-amber';
+  const badgeText = isWin ? 'VITÓRIA' : isLoss ? 'DERROTA' : 'ABORTADO';
+  const repStr = s.repDelta > 0 ? `+${s.repDelta} REP` : `${s.repDelta} REP`;
+  const crStr = s.crDelta > 0 ? ` · +${s.crDelta} CR` : s.crDelta < 0 ? ` · ${s.crDelta} CR` : '';
+
+  appEl.innerHTML = `
+    <div class="card ${borderCls}" style="margin:auto 0; text-align:center; padding:24px 14px; display:flex; flex-direction:column; gap:12px;">
+      <div class="mono ${colorCls}" style="font-size:13px; font-weight:800; letter-spacing:1px;">● ${badgeText}</div>
+      <div class="mono ${colorCls}" style="font-size:26px; font-weight:800;">${repStr}${crStr}</div>
+      <div style="font-size:16px; font-weight:700;">${s.headline}</div>
+      <div class="mono text-muted" style="font-size:12px;">${s.detail}</div>
+      <button id="btn-back-hub" class="btn btn-primary" style="margin-top:8px;">VOLTAR AO HUB</button>
+    </div>
+  `;
+  document.getElementById('btn-back-hub').onclick = () => { state.lastResult = null; render(); };
+}
+
+function renderHub() {
+  const { me, pvpTargets, pveTargets, ranking } = state.snapshot;
+
+  let bodyHtml = '';
+  if (state.reconTarget) {
+    const t = state.reconTarget;
+    const name = t.type === 'pve' ? t.data.name : t.data.handle;
+    const eta = calcPreviewEta();
+    bodyHtml = `
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <button id="btn-recon-back" class="btn mono" style="padding:6px 10px;">← VOLTAR</button>
+        <span class="mono text-muted" style="font-size:12px;">RECON & PREPARO</span>
+      </div>
+      <div class="card" style="display:flex; flex-direction:column; gap:8px;">
+        <div style="display:flex; justify-content:space-between; font-weight:700;">
+          <span>${name}</span>
+          <span class="mono text-muted" style="font-size:12px;">${t.type.toUpperCase()} · TIER ${t.data.tier}</span>
+        </div>
+        <button id="btn-deep-recon" class="btn mono ${state.deepRecon ? 'btn-primary' : ''}">
+          ${state.deepRecon ? '✓ RECON PROFUNDO (-20 CR · -15% ETA)' : 'ATIVAR RECON PROFUNDO (-20 CR)'}
+        </button>
+      </div>
+      <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
+        ${me.unlockedVectors.map(v => `
+          <button data-vec="${v}" class="btn mono vec-btn ${state.reconVector === v ? 'btn-primary' : ''}">${v}</button>
+        `).join('')}
+      </div>
+      <div class="card mono" style="display:flex; justify-content:space-between; align-items:center; margin-top:auto;">
+        <span class="text-muted" style="font-size:12px;">ETA INICIAL</span>
+        <strong style="font-size:18px;">00:${String(eta).padStart(2, '0')}</strong>
+      </div>
+      <button id="btn-start-atk" class="btn btn-primary">INICIAR VETOR DE ATAQUE</button>
+    `;
+  } else if (state.tab === 'rede') {
+    bodyHtml = `
+      <div class="mono text-muted" style="font-size:12px;">ALVOS PVP (MAIOR RECOMPENSA)</div>
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        ${pvpTargets.length === 0 ? `<div class="card mono text-muted" style="font-size:12px;">Nenhum outro jogador conectado ainda.</div>` : ''}
+        ${pvpTargets.map(p => `
+          <button data-type="pvp" data-id="${p.handle}" class="card target-btn" style="text-align:left; display:flex; justify-content:space-between; align-items:center; cursor:pointer; color:var(--text);" ${p.shieldRemainingSec > 0 ? 'disabled' : ''}>
+            <div>
+              <div style="font-weight:700; font-size:14px;">${p.handle} ${p.isRevenge ? '<span class="mono text-red" style="font-size:12px;">[CONTRA-ATAQUE]</span>' : ''} ${p.isRich ? '<span class="mono text-amber" style="font-size:12px;">[ALVO VALIOSO]</span>' : ''}</div>
+              <div class="mono text-muted" style="font-size:12px;">TIER ${p.tier} · DEF Lv ${p.defLevel}</div>
+            </div>
+            <div class="mono" style="font-size:12px; text-align:right;">
+              ${p.shieldRemainingSec > 0 ? `<span class="text-muted">ESCUDO ${p.shieldRemainingSec}s</span>` : `<strong>${p.rep !== null ? `${p.rep} REP` : '??? REP'}</strong>`}
+            </div>
+          </button>
+        `).join('')}
+      </div>
+      <div class="mono text-muted" style="font-size:12px; margin-top:6px;">NÓS PVE (FARM SEGURO · MENOR RECOMPENSA)</div>
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        ${pveTargets.map(n => `
+          <button data-type="pve" data-id="${n.id}" class="card target-btn" style="text-align:left; display:flex; justify-content:space-between; align-items:center; cursor:pointer; color:var(--text);">
+            <div>
+              <div style="font-weight:700; font-size:14px;">${n.name}</div>
+              <div class="mono text-muted" style="font-size:12px;">TIER ${n.tier} · PvE</div>
+            </div>
+            <div class="mono text-muted" style="font-size:12px;">+${n.crReward} CR</div>
+          </button>
+        `).join('')}
+      </div>
+    `;
+  } else if (state.tab === 'upgrades') {
+    const tracks = [
+      { key: 'atkLevel', name: 'VETOR DE ATAQUE', desc: 'Reduz ETA base e libera vetores' },
+      { key: 'defLevel', name: 'FIREWALL', desc: 'Aumenta ETA inimigo e libera módulos' },
+      { key: 'sysLevel', name: 'NÚCLEO', desc: 'Aumenta RAM, detecta Stealth e libera Investigação Grátis no Lv 3' }
+    ];
+    bodyHtml = `
+      <div class="card mono" style="display:flex; justify-content:space-between; font-size:12px;">
+        <div><div class="text-muted">BALANÇA</div><strong>${me.balance}</strong></div>
+        <div style="text-align:right;"><div class="text-muted">TIER AUTOMÁTICO</div><strong>TIER ${me.tier} (${me.tierSum})</strong></div>
+      </div>
+      ${tracks.map(tr => {
+        const lv = me[tr.key];
+        const cost = 40 + lv * 35;
+        return `
+          <div class="card" style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <div>
+              <div style="font-weight:700; font-size:13px;">${tr.name} <span class="mono text-muted">Lv ${lv}</span></div>
+              <div class="text-muted" style="font-size:12px;">${tr.desc}</div>
+            </div>
+            <button data-track="${tr.key}" class="btn btn-primary mono upg-btn" ${me.credits < cost ? 'disabled' : ''}>${cost} CR</button>
+          </div>
+        `;
+      }).join('')}
+      <div class="card" style="display:flex; flex-direction:column; gap:8px;">
+        <div class="mono text-muted" style="font-size:12px;">MÓDULO PADRÃO DO FIREWALL</div>
+        <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
+          ${me.unlockedModules.map(m => `
+            <button data-defmod="${m}" class="btn mono defmod-btn ${me.defaultModule === m ? 'btn-primary' : ''}">${m}</button>
+          `).join('')}
+        </div>
+      </div>
+      <div class="card" style="display:flex; flex-direction:column; gap:8px;">
+        <div class="mono text-muted" style="font-size:12px;">ESTRATÉGIA AUTO-FIREWALL</div>
+        <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
+          ${[
+            { id: 'EQUILIBRADO', label: 'EQUILIBRADO' },
+            { id: 'TARPIT', label: 'TARPIT (+ETA)' },
+            { id: 'TRACE', label: 'TRACE (2×)' }
+          ].map(p => `
+            <button data-policy="${p.id}" class="btn mono policy-btn ${(me.autoPolicy || 'EQUILIBRADO') === p.id ? 'btn-primary' : ''}">${p.label}</button>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  } else if (state.tab === 'logs') {
+    const logs = me.firewallLogs || [];
+    const st = me.autoStats || { total: 0, blocked: 0, rate: 0 };
+    bodyHtml = `
+      <div class="card mono" style="display:flex; justify-content:space-between; align-items:center; font-size:12px;">
+        <div>
+          <div class="text-muted">AUTO-FIREWALL</div>
+          <strong>${st.blocked}/${st.total} bloqueios (${st.rate}%)</strong>
+        </div>
+        <div style="text-align:right;">
+          <div class="text-muted">MÓDULO PADRÃO</div>
+          <strong>${me.defaultModule}</strong>
+        </div>
+      </div>
+      <div class="mono text-muted" style="font-size:12px;">ATAQUES RECEBIDOS</div>
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        ${logs.length === 0 ? `<div class="card mono text-muted" style="font-size:12px;">Nenhum ataque registrado ainda.</div>` : ''}
+        ${logs.map(l => {
+          const outColor = l.outcome === 'BLOQUEADO' ? 'text-green' : l.outcome === 'INVADIDO' ? 'text-red' : 'text-amber';
+          const who = l.stealthHidden ? '<span class="text-amber">ORIGEM OCULTA</span>' : `<strong>${l.attackerHandle}</strong>`;
+          const repStr = l.repDelta > 0 ? `+${l.repDelta} REP` : `${l.repDelta} REP`;
+          const crStr = l.crDelta > 0 ? ` · +${l.crDelta} CR` : l.crDelta < 0 ? ` · ${l.crDelta} CR` : '';
+          return `
+            <div class="card" style="display:flex; flex-direction:column; gap:6px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; font-size:13px;" class="mono">
+                <span>${who} <span class="text-muted">· ${l.vector}</span></span>
+                <span class="${outColor}" style="font-weight:700;">${l.outcome}</span>
+              </div>
+              <div class="mono text-muted" style="font-size:12px; display:flex; justify-content:space-between;">
+                <span>${l.mode}${l.mode === 'AUTO' && l.autoPolicy ? ` [${l.autoPolicy}]` : ''} · ${l.myModule}${l.rollChance !== null ? ` (${l.rollChance}%)` : ''}</span>
+                <span>${repStr}${crStr}</span>
+              </div>
+              ${l.stealthHidden ? `
+                <button data-inv="${l.id}" class="btn btn-primary mono inv-btn" ${!me.freeInvestigation && me.credits < 25 ? 'disabled' : ''}>
+                  ${me.freeInvestigation ? 'INVESTIGAR (GRÁTIS · NÚCLEO Lv 3)' : 'INVESTIGAR ORIGEM (-25 CR)'}
+                </button>
+              ` : ''}
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  } else {
+    bodyHtml = `
+      <div class="mono text-muted" style="font-size:12px;">RANKING (REP · REVELADO APÓS INTERAÇÃO)</div>
+      <div style="display:flex; flex-direction:column; gap:6px;">
+        ${ranking.map((r, i) => `
+          <div class="card mono" style="display:flex; justify-content:space-between; font-size:13px;">
+            <span>#${i + 1} ${r.handle} <span class="text-muted">T${r.tier}</span> ${r.isRich ? '<span class="text-amber">[RICO]</span>' : ''}</span>
+            <strong>${r.rep !== null ? `${r.rep} REP` : '??? REP'}</strong>
+          </div>
+        `).join('')}
+      </div>
+      <div class="mono text-muted" style="font-size:12px; margin-top:6px;">HISTÓRICO RECENTE</div>
+      <div class="card mono text-muted" style="font-size:12px; display:flex; flex-direction:column; gap:4px;">
+        ${me.history.length === 0 ? 'Sem registros.' : me.history.map(h => `<div>• ${h}</div>`).join('')}
+      </div>
+      <div class="mono text-muted" style="font-size:12px; margin-top:6px;">ALERTAS & CONTA</div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+        <button id="btn-sound" class="btn mono">${state.soundEnabled ? 'SOM: ON' : 'SOM: OFF'}</button>
+        <button id="btn-notif" class="btn mono">${!('Notification' in window) ? 'ALERTAS: N/A' : Notification.permission === 'granted' ? 'ALERTAS: ON' : Notification.permission === 'denied' ? 'ALERTAS: BLOQ' : 'ATIVAR ALERTAS'}</button>
+      </div>
+      <button id="btn-logout" class="btn mono text-muted" style="margin-top:auto;">TROCAR APELIDO</button>
+    `;
+  }
+
+  appEl.innerHTML = `
+    <header style="display:flex; justify-content:space-between; align-items:center; padding-bottom:8px; border-bottom:1px solid var(--border); font-size:12px;" class="mono">
+      <strong>${me.handle}</strong>
+      <span class="text-muted">TIER ${me.tier}</span>
+      <strong>${me.rep} REP · ${me.credits} CR</strong>
+    </header>
+    ${state.errorMsg ? `<div class="text-red mono" style="font-size:12px;">${state.errorMsg}</div>` : ''}
+    <main style="flex:1; display:flex; flex-direction:column; gap:10px; overflow-y:auto;">${bodyHtml}</main>
+    ${!state.reconTarget ? `
+      <nav style="display:grid; grid-template-columns:repeat(4,1fr); gap:6px; padding-top:8px; border-top:1px solid var(--border);">
+        <button data-tab="rede" class="btn mono nav-btn ${state.tab === 'rede' ? 'btn-primary' : ''}">REDE</button>
+        <button data-tab="upgrades" class="btn mono nav-btn ${state.tab === 'upgrades' ? 'btn-primary' : ''}">UPGRADES</button>
+        <button data-tab="logs" class="btn mono nav-btn ${state.tab === 'logs' ? 'btn-primary' : ''}">LOGS${me.uninvestigatedCount > 0 ? ` (${me.uninvestigatedCount})` : ''}</button>
+        <button data-tab="ranking" class="btn mono nav-btn ${state.tab === 'ranking' ? 'btn-primary' : ''}">RANKING</button>
+      </nav>
+    ` : ''}
+  `;
+
+  document.querySelectorAll('.nav-btn').forEach(b => { b.onclick = () => { state.tab = b.dataset.tab; render(); }; });
+  document.querySelectorAll('.target-btn').forEach(b => {
+    b.onclick = () => {
+      const type = b.dataset.type;
+      const data = type === 'pve'
+        ? pveTargets.find(x => x.id === b.dataset.id)
+        : pvpTargets.find(x => x.handle === b.dataset.id);
+      if (!data) return;
+      state.reconTarget = { type, data };
+      state.reconVector = me.unlockedVectors[0];
+      state.deepRecon = false;
+      render();
+    };
+  });
+  document.querySelectorAll('.upg-btn').forEach(b => { b.onclick = () => buyUpgrade(b.dataset.track); });
+  document.querySelectorAll('.inv-btn').forEach(b => { b.onclick = () => investigateLog(b.dataset.inv); });
+  document.querySelectorAll('.defmod-btn').forEach(b => { b.onclick = () => setDefaultModule(b.dataset.defmod); });
+  document.querySelectorAll('.policy-btn').forEach(b => { b.onclick = () => setAutoPolicy(b.dataset.policy); });
+  const backBtn = document.getElementById('btn-recon-back');
+  if (backBtn) backBtn.onclick = () => { state.reconTarget = null; render(); };
+  const deepBtn = document.getElementById('btn-deep-recon');
+  if (deepBtn) deepBtn.onclick = () => { state.deepRecon = !state.deepRecon; render(); };
+  document.querySelectorAll('.vec-btn').forEach(b => { b.onclick = () => { state.reconVector = b.dataset.vec; render(); }; });
+  const startBtn = document.getElementById('btn-start-atk');
+  if (startBtn) startBtn.onclick = startInvasion;
+  const soundBtn = document.getElementById('btn-sound');
+  if (soundBtn) soundBtn.onclick = () => {
+    state.soundEnabled = !state.soundEnabled;
+    localStorage.setItem('sysnet_sound', state.soundEnabled ? 'on' : 'off');
+    if (state.soundEnabled) playTone('tick');
+    render();
+  };
+  const notifBtn = document.getElementById('btn-notif');
+  if (notifBtn) notifBtn.onclick = requestNotifPermission;
+  const logoutBtn = document.getElementById('btn-logout');
+  if (logoutBtn) logoutBtn.onclick = logout;
+}
+
+function render() {
+  if (!state.handle || !state.snapshot) return renderLogin();
+  if (state.invasion) return renderInvasion();
+  if (state.lastResult) return renderResult();
+  return renderHub();
+}
+
+if (state.handle && state.token) {
+  doLogin(state.handle, '', state.token);
+} else {
+  render();
+}

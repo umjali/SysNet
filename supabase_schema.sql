@@ -8,3 +8,6 @@ create table if not exists public.sysnet_players (
 );
 
 alter table public.sysnet_players enable row level security;
+
+grant usage on schema public to service_role;
+grant all privileges on table public.sysnet_players to service_role;

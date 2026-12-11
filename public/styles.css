@@ -1,0 +1,97 @@
+:root {
+  --bg: #07090C;
+  --surface: #0F131A;
+  --border: #232A35;
+  --text: #F2F5F8;
+  --muted: #7E8898;
+  --cyan: #00E5FF;
+  --red: #FF3B30;
+  --green: #00E676;
+  --amber: #F5A623;
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+  min-height: 100dvh;
+  display: flex;
+  justify-content: center;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+#app {
+  width: 100%;
+  max-width: 440px;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px;
+  gap: 12px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: opacity 0.15s, border-color 0.15s;
+}
+.btn:disabled { opacity: 0.38; cursor: not-allowed; }
+.btn-primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+.btn-cyan { background: var(--cyan); color: var(--bg); border-color: var(--cyan); }
+.btn-red { background: var(--red); color: var(--text); border-color: var(--red); }
+
+.mode-attack { border-color: var(--cyan) !important; }
+.mode-firewall { border-color: var(--red) !important; }
+.text-cyan { color: var(--cyan); }
+.text-red { color: var(--red); }
+.text-green { color: var(--green); }
+.text-amber { color: var(--amber); }
+.text-muted { color: var(--muted); }
+.border-green { border-color: var(--green) !important; }
+.border-amber { border-color: var(--amber) !important; }
+
+.bar-track {
+  width: 100%;
+  height: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.bar-fill-red { height: 100%; background: var(--red); transition: width 0.25s; }
+.bar-fill-cyan { height: 100%; background: var(--cyan); transition: width 0.25s; }
+
+.bar-glow-red {
+  border-color: var(--red) !important;
+  box-shadow: 0 0 10px rgba(255, 59, 48, 0.45);
+}
+
+.fx-badge {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  border: 1px solid currentColor;
+}

@@ -21,9 +21,9 @@ Sem variáveis do Supabase, o servidor salva automaticamente em `data/state.json
 1. **Criar banco grátis no Supabase:**
    - Crie um projeto gratuito no [Supabase](https://supabase.com).
    - Abra **SQL Editor** → cole e rode o conteúdo de [`supabase_schema.sql`](./supabase_schema.sql).
-   - Vá em **Project Settings → API** e copie:
+   - Vá em **Project Settings → API Keys** e copie:
      - `Project URL` (`SUPABASE_URL`)
-     - `service_role` secret (`SUPABASE_SERVICE_ROLE_KEY`)
+     - Uma **Secret key** (`sb_secret_...` → `SUPABASE_SECRET_KEY`). *(Não use `sb_publishable_...` no servidor; a chave legada `service_role` também funciona, mas a `sb_secret_...` é a recomendada.)*
 
 2. **Subir o código para o GitHub:**
    - Crie um repositório no GitHub e faça push desta pasta (`d:\SysNet`).
@@ -33,7 +33,7 @@ Sem variáveis do Supabase, o servidor salva automaticamente em `data/state.json
    - O [`render.yaml`](./render.yaml) já configura build, start e `/health`.
    - Adicione as 2 variáveis de ambiente copiadas do Supabase:
      - `SUPABASE_URL`
-     - `SUPABASE_SERVICE_ROLE_KEY`
+     - `SUPABASE_SECRET_KEY`
    - Após o deploy, acesse `https://seu-app.onrender.com/health` para confirmar `"storage": "supabase"`.
 
 ## Testes

@@ -2,6 +2,9 @@
   "name": "sysnet-playtest",
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "description": "SysNet - Playtest MVP para 5 jogadores (PWA Mobile-First)",
   "scripts": {
     "start": "node server/index.js",
