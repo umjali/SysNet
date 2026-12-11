@@ -137,3 +137,42 @@ body {
   width: 18px;
   background: var(--text);
 }
+
+.desktop-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+}
+
+.desktop-aside {
+  display: none;
+}
+
+.desktop-only {
+  display: none;
+}
+
+@media (min-width: 900px) {
+  .desktop-only {
+    display: inline-flex;
+  }
+
+  body:not(.force-compact) #app {
+    max-width: 980px;
+    padding: 20px 24px;
+  }
+
+  body:not(.force-compact) .desktop-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(300px, 0.85fr);
+    gap: 18px;
+    align-items: start;
+  }
+
+  body:not(.force-compact) .desktop-aside {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+}

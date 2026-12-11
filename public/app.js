@@ -6,6 +6,8 @@ const state = {
   handle: localStorage.getItem('sysnet_handle') || '',
   token: localStorage.getItem('sysnet_token') || '',
   soundEnabled: localStorage.getItem('sysnet_sound') !== 'off',
+  compactMode: localStorage.getItem('sysnet_layout') === 'compact',
+  showSkillHelp: false,
   tab: 'rede', // 'rede' | 'upgrades' | 'logs' | 'ranking'
   snapshot: null,
   reconTarget: null, // { type, data }
@@ -19,6 +21,51 @@ const state = {
 };
 
 initBgCode();
+
+const VECTOR_DESC = {
+  BRUTE: '0.8× ETA (mais rápido), alto Trace · Forte contra IDS, fraco contra BLOQUEIO.',
+  EXPLOIT: '1.0× ETA (equilibrado), Trace médio · Forte contra BLOQUEIO, fraco contra HONEYPOT.',
+  STEALTH: '1.25× ETA (mais lento), atrasa alerta PvP e oculta origem nos logs · Forte contra HONEYPOT, fraco contra IDS.'
+};
+
+const MODULE_DESC = {
+  BLOQUEIO: 'Barreira pesada. Counter de BRUTE (+3s ETA no manual), vulnerável a EXPLOIT.',
+  HONEYPOT: 'Armadilha de desvio. Counter de EXPLOIT (+3s ETA no manual), vulnerável a STEALTH.',
+  IDS: 'Sensor profundo. Counter de STEALTH (+3s ETA no manual), vulnerável a BRUTE.'
+};
+
+const POLICY_DESC = {
+  EQUILIBRADO: 'Conserva RAM passivamente até você assumir manual.',
+  TARPIT: 'Gasta 2 RAM automático para injetar +10s no ETA e segurar o invasor offline.',
+  TRACE: 'Gasta 2 RAM automático para dobrar o Trace (2×) e tentar punir o invasor offline.'
+};
+
+const ATTACKER_SKILLS = [
+  { name: 'G1 · MASCARAR', cost: '-1 RAM · 5s', desc: 'Reduz velocidade (0.6×) e freia o Trace (0.4×).' },
+  { name: 'G2 · PADRÃO', cost: '-1 RAM · 5s', desc: 'Ritmo equilibrado (1.0× Penetração · 1.0× Trace).' },
+  { name: 'G3 · ESCALONAR', cost: '-1 RAM · 5s', desc: 'Acelera penetração (1.6×), mas dispara Trace (1.8×).' },
+  { name: 'PIVOTAR', cost: '-2 RAM · 6s', desc: 'Troca o vetor no meio do ataque (+4s ETA imediato).' },
+  { name: 'BLEFE', cost: '-1 RAM · 8s', desc: 'Envia pista falsa para o sensor do Firewall por 8s.' },
+  { name: 'ABORTAR', cost: '0 RAM · 3s', desc: 'Limpa logs por 3s para sair sem perder REP.' }
+];
+
+const FIREWALL_SKILLS = [
+  { name: 'RECONFIGURAR MÓDULO', cost: '0 RAM · Lock 5s', desc: 'Troca BLOQUEIO/HONEYPOT/IDS; acertar counter dá +3s ETA.' },
+  { name: 'TARPIT', cost: '-2 RAM · 9s', desc: 'Injeta +10s imediatos no ETA do invasor.' },
+  { name: 'FOCO TRACE', cost: '-2 RAM · 8s', desc: 'Dobra a velocidade do Trace (2×) por 6s.' }
+];
+
+function renderSkillListHtml(list) {
+  return list.map(s => `
+    <div style="display:flex; flex-direction:column; gap:2px; padding-bottom:6px; border-bottom:1px solid var(--border);">
+      <div class="mono" style="display:flex; justify-content:space-between; font-size:12px;">
+        <strong>${s.name}</strong>
+        <span class="text-muted">${s.cost}</span>
+      </div>
+      <div class="text-muted" style="font-size:12px;">${s.desc}</div>
+    </div>
+  `).join('');
+}
 
 let audioCtx = null;
 
@@ -298,107 +345,138 @@ function renderInvasion() {
       <span class="${accentClass}" style="font-weight:700;">
         ${isAtk ? (inv.manualActive ? '⚠ FIREWALL AO VIVO' : 'VETOR DE ATAQUE') : 'FIREWALL MANUAL'}
       </span>
-      <span class="text-muted">${isAtk ? inv.targetName : inv.attackerHandle}</span>
-    </div>
-
-    <div class="card ${borderClass}" style="text-align:center; padding:16px 12px;">
-      <div class="mono text-muted" style="font-size:12px;">TEMPO ATÉ PENETRAÇÃO (ETA) · ${inv.speedMult}×</div>
-      <div class="mono ${accentClass}" style="font-size:40px; font-weight:800; line-height:1.1; margin:4px 0;">
-        00:${String(inv.etaRemaining).padStart(2, '0')}
-      </div>
-      <div class="mono text-muted" style="font-size:12px;">
-        ${isAtk ? `VETOR: ${inv.vector} · FLUXO: ${inv.flow}` : `MÓDULO: ${inv.activeModule}`}
-      </div>
-      ${inv.activeEffect?.target === 'eta' ? `<div class="mono fx-badge ${accentClass}">${inv.activeEffect.text}</div>` : ''}
-      ${!isAtk ? `<div class="mono" style="font-size:12px; margin-top:6px;">${inv.clue}</div>` : ''}
-    </div>
-
-    <div style="display:flex; flex-direction:column; gap:8px;">
-      <div style="display:flex; flex-direction:column; gap:4px;">
-        <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono">
-          <span class="text-cyan">PENETRAÇÃO ${isAtk && inv.bluffRemaining > 0 ? `<span class="text-amber">· BLEFE ${inv.bluffVector} (${inv.bluffRemaining}s)</span>` : ''}</span>
-          <span>${inv.progressPct}%</span>
-        </div>
-        <div class="bar-track"><div class="bar-fill-cyan" style="width:${inv.progressPct}%"></div></div>
-        <div class="mono text-muted" style="font-size:12px;">
-          ${isAtk
-            ? (inv.manualActive
-                ? 'Meta: zerar o timer antes do Trace → Vitória garantida'
-                : `Meta: zerar o timer → Rolagem ATK×DEF (${inv.autoChance}% chance)`)
-            : 'Meta: levar Trace a 100% antes da Penetração completar'}
-        </div>
-      </div>
-
-      <div style="display:flex; flex-direction:column; gap:4px;">
-        <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono">
-          <span class="text-red" style="${inv.focusTraceRemaining > 0 ? 'font-weight:800;' : ''}">${inv.focusTraceRemaining > 0 ? `TRACE · 2× FOCO (${inv.focusTraceRemaining}s)` : 'TRACE'}</span>
-          <span>${inv.trace}%</span>
-        </div>
-        <div class="bar-track ${inv.focusTraceRemaining > 0 ? 'bar-glow-red' : ''}"><div class="bar-fill-red" style="width:${inv.trace}%"></div></div>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span class="text-muted">${isAtk ? inv.targetName : inv.attackerHandle}</span>
+        <button id="btn-skill-help" class="btn mono" style="padding:3px 8px; font-size:12px;">?</button>
       </div>
     </div>
 
-    <div class="card mono" style="font-size:12px; color:var(--muted); min-height:74px; display:flex; flex-direction:column; justify-content:flex-end; gap:3px;">
-      ${inv.logs.map(l => `<div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">&gt; ${l}</div>`).join('')}
-    </div>
-
-    ${state.errorMsg ? `<div class="text-red mono" style="font-size:12px;">${state.errorMsg}</div>` : ''}
-
-    <div style="margin-top:auto; display:flex; flex-direction:column; gap:8px;">
-      <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono text-muted">
-        <span>RAM</span>
-        <span class="${accentClass}" style="font-weight:700;">${inv.ram}/${inv.maxRam}</span>
-      </div>
-      ${isAtk ? `
-        <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono text-muted">
-          <span>MARCHA (GEAR)</span>
-          <span>${inv.cd.flow > 0 ? 'LOCK ' + inv.cd.flow + 's' : 'TROCA: -1 RAM'}</span>
+    ${state.showSkillHelp ? `
+      <div class="card" style="display:flex; flex-direction:column; gap:8px;">
+        <div class="mono" style="display:flex; justify-content:space-between; font-size:12px;">
+          <strong>GUIA DE HABILIDADES</strong>
+          <button id="btn-close-help" class="mono text-muted" style="background:none; border:none; cursor:pointer;">FECHAR</button>
         </div>
-        <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
-          ${[
-            { id: 'MASCARAR', title: 'G1 · MASCARAR', sub: '0.6× · -Trace' },
-            { id: 'PADRÃO', title: 'G2 · PADRÃO', sub: '1.0× · Normal' },
-            { id: 'ESCALONAR', title: 'G3 · ESCALONAR', sub: '1.6× · +Trace' }
-          ].map(g => {
-            const active = inv.flow === g.id;
-            const disabled = active || inv.cd.flow > 0 || inv.ram < 1;
-            return `
-              <button data-flow="${g.id}" class="btn mono act-gear ${active ? `${borderClass} ${accentClass}` : ''}" ${disabled ? 'disabled' : ''}>
-                ${g.title}<br><span class="text-muted" style="font-weight:400;">${g.sub}</span>
+        ${renderSkillListHtml(isAtk ? ATTACKER_SKILLS : FIREWALL_SKILLS)}
+      </div>
+    ` : ''}
+
+    <div class="desktop-grid">
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <div class="card ${borderClass}" style="text-align:center; padding:16px 12px;">
+          <div class="mono text-muted" style="font-size:12px;">TEMPO ATÉ PENETRAÇÃO (ETA) · ${inv.speedMult}×</div>
+          <div class="mono ${accentClass}" style="font-size:40px; font-weight:800; line-height:1.1; margin:4px 0;">
+            00:${String(inv.etaRemaining).padStart(2, '0')}
+          </div>
+          <div class="mono text-muted" style="font-size:12px;">
+            ${isAtk ? `VETOR: ${inv.vector} · FLUXO: ${inv.flow}` : `MÓDULO: ${inv.activeModule}`}
+          </div>
+          ${inv.activeEffect?.target === 'eta' ? `<div class="mono fx-badge ${accentClass}">${inv.activeEffect.text}</div>` : ''}
+          ${!isAtk ? `<div class="mono" style="font-size:12px; margin-top:6px;">${inv.clue}</div>` : ''}
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <div style="display:flex; flex-direction:column; gap:4px;">
+            <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono">
+              <span class="text-cyan">PENETRAÇÃO ${isAtk && inv.bluffRemaining > 0 ? `<span class="text-amber">· BLEFE ${inv.bluffVector} (${inv.bluffRemaining}s)</span>` : ''}</span>
+              <span>${inv.progressPct}%</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill-cyan" style="width:${inv.progressPct}%"></div></div>
+            <div class="mono text-muted" style="font-size:12px;">
+              ${isAtk
+                ? (inv.manualActive
+                    ? 'Meta: zerar o timer antes do Trace → Vitória garantida'
+                    : `Meta: zerar o timer → Rolagem ATK×DEF (${inv.autoChance}% chance)`)
+                : 'Meta: levar Trace a 100% antes da Penetração completar'}
+            </div>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:4px;">
+            <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono">
+              <span class="text-red" style="${inv.focusTraceRemaining > 0 ? 'font-weight:800;' : ''}">${inv.focusTraceRemaining > 0 ? `TRACE · 2× FOCO (${inv.focusTraceRemaining}s)` : 'TRACE'}</span>
+              <span>${inv.trace}%</span>
+            </div>
+            <div class="bar-track ${inv.focusTraceRemaining > 0 ? 'bar-glow-red' : ''}"><div class="bar-fill-red" style="width:${inv.trace}%"></div></div>
+          </div>
+        </div>
+
+        <div class="card mono" style="font-size:12px; color:var(--muted); min-height:74px; display:flex; flex-direction:column; justify-content:flex-end; gap:3px;">
+          ${inv.logs.map(l => `<div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">&gt; ${l}</div>`).join('')}
+        </div>
+
+        ${state.errorMsg ? `<div class="text-red mono" style="font-size:12px;">${state.errorMsg}</div>` : ''}
+
+        <div style="margin-top:auto; display:flex; flex-direction:column; gap:8px;">
+          <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono text-muted">
+            <span>RAM</span>
+            <span class="${accentClass}" style="font-weight:700;">${inv.ram}/${inv.maxRam}</span>
+          </div>
+          ${isAtk ? `
+            <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono text-muted">
+              <span>MARCHA (GEAR)</span>
+              <span>${inv.cd.flow > 0 ? 'LOCK ' + inv.cd.flow + 's' : 'TROCA: -1 RAM'}</span>
+            </div>
+            <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
+              ${[
+                { id: 'MASCARAR', title: 'G1 · MASCARAR', sub: '0.6× · -Trace' },
+                { id: 'PADRÃO', title: 'G2 · PADRÃO', sub: '1.0× · Normal' },
+                { id: 'ESCALONAR', title: 'G3 · ESCALONAR', sub: '1.6× · +Trace' }
+              ].map(g => {
+                const active = inv.flow === g.id;
+                const disabled = active || inv.cd.flow > 0 || inv.ram < 1;
+                return `
+                  <button data-flow="${g.id}" class="btn mono act-gear ${active ? `${borderClass} ${accentClass}` : ''}" ${disabled ? 'disabled' : ''}>
+                    ${g.title}<br><span class="text-muted" style="font-weight:400;">${g.sub}</span>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+            <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
+              <button id="act-pivot" class="btn mono" ${inv.cd.pivot > 0 || inv.ram < 2 ? 'disabled' : ''}>
+                PIVOTAR<br><span class="text-muted" style="font-weight:400;">${inv.cd.pivot > 0 ? inv.cd.pivot + 's' : '-2 RAM'}</span>
               </button>
-            `;
-          }).join('')}
+              <button id="act-bluff" class="btn mono" ${inv.cd.bluff > 0 || inv.ram < 1 ? 'disabled' : ''}>
+                BLEFE<br><span class="text-muted" style="font-weight:400;">${inv.cd.bluff > 0 ? inv.cd.bluff + 's' : '-1 RAM'}</span>
+              </button>
+              <button id="act-abort" class="btn mono text-red" ${inv.abortRemaining > 0 ? 'disabled' : ''}>
+                ${inv.abortRemaining > 0 ? `LIMPANDO ${inv.abortRemaining}s` : 'ABORTAR<br><span class="text-muted" style="font-weight:400;">3s canal</span>'}
+              </button>
+            </div>
+          ` : `
+            <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
+              ${['BLOQUEIO', 'HONEYPOT', 'IDS'].map(m => `
+                <button data-mod="${m}" class="btn mono act-mod ${inv.activeModule === m ? 'mode-firewall text-red' : ''}" ${inv.cd.posture > 0 ? 'disabled' : ''}>
+                  ${m}<br><span class="text-muted" style="font-weight:400;">${inv.cd.posture > 0 ? inv.cd.posture + 's' : 'LOCK 5s'}</span>
+                </button>
+              `).join('')}
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+              <button id="act-tarpit" class="btn mono" ${inv.cd.tarpit > 0 || inv.ram < 2 ? 'disabled' : ''}>
+                TARPIT +10s · ${inv.cd.tarpit > 0 ? inv.cd.tarpit + 's' : '-2 RAM'}
+              </button>
+              <button id="act-focus" class="btn btn-red mono" ${inv.cd.focus > 0 || inv.ram < 2 ? 'disabled' : ''}>
+                FOCO TRACE · ${inv.cd.focus > 0 ? inv.cd.focus + 's' : '-2 RAM'}
+              </button>
+            </div>
+          `}
         </div>
-        <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
-          <button id="act-pivot" class="btn mono" ${inv.cd.pivot > 0 || inv.ram < 2 ? 'disabled' : ''}>
-            PIVOTAR<br><span class="text-muted" style="font-weight:400;">${inv.cd.pivot > 0 ? inv.cd.pivot + 's' : '-2 RAM'}</span>
-          </button>
-          <button id="act-bluff" class="btn mono" ${inv.cd.bluff > 0 || inv.ram < 1 ? 'disabled' : ''}>
-            BLEFE<br><span class="text-muted" style="font-weight:400;">${inv.cd.bluff > 0 ? inv.cd.bluff + 's' : '-1 RAM'}</span>
-          </button>
-          <button id="act-abort" class="btn mono text-red" ${inv.abortRemaining > 0 ? 'disabled' : ''}>
-            ${inv.abortRemaining > 0 ? `LIMPANDO ${inv.abortRemaining}s` : 'ABORTAR<br><span class="text-muted" style="font-weight:400;">3s canal</span>'}
-          </button>
+      </div>
+
+      <aside class="desktop-aside">
+        <div class="card" style="display:flex; flex-direction:column; gap:8px;">
+          <div class="mono text-muted" style="font-size:12px;">MANUAL DE HABILIDADES (${isAtk ? 'VETOR' : 'FIREWALL'})</div>
+          ${renderSkillListHtml(isAtk ? ATTACKER_SKILLS : FIREWALL_SKILLS)}
         </div>
-      ` : `
-        <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
-          ${['BLOQUEIO', 'HONEYPOT', 'IDS'].map(m => `
-            <button data-mod="${m}" class="btn mono act-mod ${inv.activeModule === m ? 'mode-firewall text-red' : ''}" ${inv.cd.posture > 0 ? 'disabled' : ''}>
-              ${m}<br><span class="text-muted" style="font-weight:400;">${inv.cd.posture > 0 ? inv.cd.posture + 's' : 'LOCK 5s'}</span>
-            </button>
-          `).join('')}
+        <div class="card mono text-muted" style="font-size:12px;">
+          <strong>MATCHUP:</strong> BRUTE &gt; IDS · EXPLOIT &gt; BLOQUEIO · STEALTH &gt; HONEYPOT
         </div>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
-          <button id="act-tarpit" class="btn mono" ${inv.cd.tarpit > 0 || inv.ram < 2 ? 'disabled' : ''}>
-            TARPIT +10s · ${inv.cd.tarpit > 0 ? inv.cd.tarpit + 's' : '-2 RAM'}
-          </button>
-          <button id="act-focus" class="btn btn-red mono" ${inv.cd.focus > 0 || inv.ram < 2 ? 'disabled' : ''}>
-            FOCO TRACE · ${inv.cd.focus > 0 ? inv.cd.focus + 's' : '-2 RAM'}
-          </button>
-        </div>
-      `}
+      </aside>
     </div>
   `;
+
+  document.getElementById('btn-skill-help').onclick = () => { state.showSkillHelp = !state.showSkillHelp; render(); };
+  const closeHelp = document.getElementById('btn-close-help');
+  if (closeHelp) closeHelp.onclick = () => { state.showSkillHelp = false; render(); };
 
   if (isAtk) {
     document.querySelectorAll('.act-gear').forEach(btn => {
@@ -508,6 +586,7 @@ function renderHub() {
           <button data-vec="${v}" class="btn mono vec-btn ${state.reconVector === v ? 'btn-primary' : ''}">${v}</button>
         `).join('')}
       </div>
+      <div class="card text-muted" style="font-size:12px;">${VECTOR_DESC[state.reconVector] || ''}</div>
       <div class="card mono" style="display:flex; justify-content:space-between; align-items:center; margin-top:auto;">
         <span class="text-muted" style="font-size:12px;">ETA INICIAL</span>
         <strong style="font-size:18px;">00:${String(eta).padStart(2, '0')}</strong>
@@ -575,6 +654,7 @@ function renderHub() {
             <button data-defmod="${m}" class="btn mono defmod-btn ${me.defaultModule === m ? 'btn-primary' : ''}">${m}</button>
           `).join('')}
         </div>
+        <div class="text-muted" style="font-size:12px;">${MODULE_DESC[me.defaultModule] || ''}</div>
       </div>
       <div class="card" style="display:flex; flex-direction:column; gap:8px;">
         <div class="mono text-muted" style="font-size:12px;">ESTRATÉGIA AUTO-FIREWALL</div>
@@ -587,6 +667,7 @@ function renderHub() {
             <button data-policy="${p.id}" class="btn mono policy-btn ${(me.autoPolicy || 'EQUILIBRADO') === p.id ? 'btn-primary' : ''}">${p.label}</button>
           `).join('')}
         </div>
+        <div class="text-muted" style="font-size:12px;">${POLICY_DESC[me.autoPolicy || 'EQUILIBRADO'] || ''}</div>
       </div>
     `;
   } else if (state.tab === 'logs') {
@@ -660,10 +741,27 @@ function renderHub() {
     <header style="display:flex; justify-content:space-between; align-items:center; padding-bottom:8px; border-bottom:1px solid var(--border); font-size:12px;" class="mono">
       <strong>${me.handle}</strong>
       <span class="text-muted">TIER ${me.tier}</span>
-      <strong>${me.rep} REP · ${me.credits} CR</strong>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <strong>${me.rep} REP · ${me.credits} CR</strong>
+        <button id="btn-layout" class="btn mono desktop-only" style="padding:3px 8px; font-size:11px;">${state.compactMode ? 'MODO DESKTOP' : 'MODO MOBILE'}</button>
+      </div>
     </header>
     ${state.errorMsg ? `<div class="text-red mono" style="font-size:12px;">${state.errorMsg}</div>` : ''}
-    <main style="flex:1; display:flex; flex-direction:column; gap:10px; overflow-y:auto;">${bodyHtml}</main>
+    <div class="desktop-grid">
+      <main style="flex:1; display:flex; flex-direction:column; gap:10px; overflow-y:auto;">${bodyHtml}</main>
+      <aside class="desktop-aside">
+        <div class="card mono" style="display:flex; flex-direction:column; gap:6px; font-size:12px;">
+          <div class="text-muted">RESUMO DA REDE</div>
+          <div style="display:flex; justify-content:space-between;"><span>Balança</span><strong>${me.balance}</strong></div>
+          <div style="display:flex; justify-content:space-between;"><span>Firewall Padrão</span><strong>${me.defaultModule} · ${me.autoPolicy || 'EQUILIBRADO'}</strong></div>
+          <div style="display:flex; justify-content:space-between;"><span>Auto-Firewall</span><strong>${me.autoStats.blocked}/${me.autoStats.total} (${me.autoStats.rate}%)</strong></div>
+        </div>
+        <div class="card" style="display:flex; flex-direction:column; gap:8px;">
+          <div class="mono text-muted" style="font-size:12px;">GUIA DE HABILIDADES</div>
+          ${renderSkillListHtml([...ATTACKER_SKILLS.slice(3), ...FIREWALL_SKILLS])}
+        </div>
+      </aside>
+    </div>
     ${!state.reconTarget ? `
       <nav style="display:grid; grid-template-columns:repeat(4,1fr); gap:6px; padding-top:8px; border-top:1px solid var(--border);">
         <button data-tab="rede" class="btn mono nav-btn ${state.tab === 'rede' ? 'btn-primary' : ''}">REDE</button>
@@ -710,6 +808,12 @@ function renderHub() {
   if (notifBtn) notifBtn.onclick = requestNotifPermission;
   const tutBtn = document.getElementById('btn-tutorial');
   if (tutBtn) tutBtn.onclick = () => { state.tutorialStep = 0; render(); };
+  const layoutBtn = document.getElementById('btn-layout');
+  if (layoutBtn) layoutBtn.onclick = () => {
+    state.compactMode = !state.compactMode;
+    localStorage.setItem('sysnet_layout', state.compactMode ? 'compact' : 'desktop');
+    render();
+  };
   const logoutBtn = document.getElementById('btn-logout');
   if (logoutBtn) logoutBtn.onclick = logout;
 }
@@ -782,6 +886,7 @@ function renderTutorialOverlay() {
 }
 
 function render() {
+  document.body.classList.toggle('force-compact', state.compactMode);
   if (state.invasion) {
     setBgMode(state.invasion.role === 'firewall' || state.invasion.manualActive ? 'firewall' : 'attack');
   } else {
