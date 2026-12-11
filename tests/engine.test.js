@@ -6,6 +6,7 @@ import {
   computeBaseEta,
   computeAutoChance,
   computeSpeedMultiplier,
+  computeRealEtaSeconds,
   computePvpSettlement,
   createInvasion,
   applyAttackerAction,
@@ -162,4 +163,14 @@ test('Estratégia Auto-Firewall (TARPIT e TRACE) e skill BLEFE funcionam correta
   const bluff = applyAttackerAction(invTr, 'bluff', {}, 3000);
   assert.equal(bluff.ok, true);
   assert.equal(invTr.bluffVector, 'BRUTE'); // EXPLOIT blefa BRUTE
+});
+
+test('computeRealEtaSeconds reflete velocidade real em segundos de relógio', () => {
+  const atk = { handle: 'A', atkLevel: 2, defLevel: 2, sysLevel: 2 };
+  const def = { handle: 'B', atkLevel: 2, defLevel: 2, sysLevel: 2, defaultModule: 'HONEYPOT' };
+  const inv = createInvasion({ id: 't7', attacker: atk, target: def, targetType: 'pvp', vector: 'BRUTE', deepRecon: false, nowMs: 1000 });
+  const baseSec = computeRealEtaSeconds(inv);
+  applyAttackerAction(inv, 'flow', { flow: 'ESCALONAR' }, 1000);
+  const fastSec = computeRealEtaSeconds(inv);
+  assert.ok(fastSec < baseSec);
 });

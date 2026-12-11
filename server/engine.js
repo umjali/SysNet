@@ -74,6 +74,11 @@ export function computeSpeedMultiplier(inv) {
   return +(flowSpeed * counterMod).toFixed(1);
 }
 
+export function computeRealEtaSeconds(inv) {
+  const speed = Math.max(0.2, computeSpeedMultiplier(inv));
+  return Math.max(0, Math.ceil(inv.etaRemaining / speed));
+}
+
 export function resolveAutoRoll(attacker, defender, vector, activeModule, rng = Math.random) {
   const m = VECTORS[vector];
   let atkEff = 50 + (attacker.atkLevel || 1) * 18;
@@ -167,6 +172,7 @@ export function createInvasion({ id, attacker, target, targetType, vector, deepR
     ],
     status: 'active', // 'active' | 'finished'
     outcome: null,
+    lastTickAt: nowMs,
     createdAt: nowMs
   };
 }
@@ -308,6 +314,7 @@ export function applyFirewallAction(inv, type, payload = {}, nowMs = Date.now())
 
 export function stepInvasion(inv, dtSeconds, nowMs = Date.now(), rng = Math.random) {
   if (inv.status !== 'active') return inv;
+  inv.lastTickAt = nowMs;
 
   if (inv.abortRemaining > 0) {
     inv.abortRemaining = Math.max(0, +(inv.abortRemaining - dtSeconds).toFixed(2));

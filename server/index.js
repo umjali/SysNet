@@ -16,6 +16,7 @@ import {
   computeBaseEta,
   computeAutoChance,
   computeSpeedMultiplier,
+  computeRealEtaSeconds,
   computePvpSettlement,
   createInvasion,
   applyAttackerAction,
@@ -229,7 +230,8 @@ function sanitizeInvasionFor(inv, handle, nowMs = Date.now()) {
     activeModule: (inv.deepRecon || !isAttacker || inv.manualActive) ? inv.activeModule : 'OCULTO',
     manualActive: inv.manualActive,
     etaTotal: Math.ceil(inv.etaTotal),
-    etaRemaining: Math.ceil(inv.etaRemaining),
+    etaRemaining: computeRealEtaSeconds(inv),
+    serverNowMs: nowMs,
     progressPct,
     speedMult: computeSpeedMultiplier(inv),
     autoChance: !inv.manualActive ? computeAutoChance(inv.attackerSnapshot, inv.defenderSnapshot, inv.vector, inv.activeModule) : null,
@@ -359,12 +361,13 @@ function settleInvasion(inv) {
   broadcastStateAll();
 }
 
-// Loop autoritativo de 500ms
+// Loop autoritativo de 500ms com dt real
 setInterval(() => {
   const nowMs = Date.now();
   for (const inv of activeInvasions.values()) {
     if (inv.status !== 'active') continue;
-    stepInvasion(inv, 0.5, nowMs);
+    const dtSeconds = Math.min(2.0, Math.max(0.05, (nowMs - (inv.lastTickAt || (nowMs - 500))) / 1000));
+    stepInvasion(inv, dtSeconds, nowMs);
     if (inv.status === 'finished') {
       settleInvasion(inv);
     } else {
@@ -498,6 +501,42 @@ app.post('/api/attack', (req, res) => {
   res.json({ invasion: view, etaPreview: computeBaseEta(atk, target, vector, deepRecon) });
 });
 
+function handleLiveAction(handle, type, action, payload = {}) {
+  const inv = getPlayerInvasion(handle);
+  if (!inv) return { ok: false, status: 404, error: 'Nenhuma operação ativa.' };
+
+  const nowMs = Date.now();
+  let res = { ok: false, error: 'Ação inválida.' };
+  if (type === 'attacker_action' && inv.attackerHandle === handle) {
+    res = applyAttackerAction(inv, action, payload, nowMs);
+  } else if (type === 'firewall_action' && inv.targetId === handle) {
+    res = applyFirewallAction(inv, action, payload, nowMs);
+  }
+
+  if (!res.ok) return { ok: false, status: 400, error: res.error };
+
+  if (inv.status === 'finished') {
+    const finishedView = sanitizeInvasionFor(inv, handle, nowMs);
+    settleInvasion(inv);
+    return { ok: true, finished: true, invasion: finishedView };
+  }
+
+  const callerView = sanitizeInvasionFor(inv, handle, nowMs);
+  sendToHandle(inv.attackerHandle, { type: 'invasion_tick', data: sanitizeInvasionFor(inv, inv.attackerHandle, nowMs) });
+  if (inv.targetType === 'pvp' && nowMs >= inv.stealthAlertAt) {
+    sendToHandle(inv.targetId, { type: 'invasion_tick', data: sanitizeInvasionFor(inv, inv.targetId, nowMs) });
+  }
+  return { ok: true, finished: false, invasion: callerView };
+}
+
+app.post('/api/action', (req, res) => {
+  const handle = String(req.body?.handle || '').toUpperCase();
+  const { type, action, payload } = req.body || {};
+  const result = handleLiveAction(handle, type, action, payload || {});
+  if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+  res.json(result);
+});
+
 app.post('/api/investigate', (req, res) => {
   const { handle, logId } = req.body || {};
   const p = getState().players[String(handle || '').toUpperCase()];
@@ -521,36 +560,25 @@ app.post('/api/reset-playtest', (_req, res) => {
 wss.on('connection', (ws, req) => {
   const url = new URL(req.url, 'http://localhost');
   const handle = (url.searchParams.get('handle') || '').toUpperCase();
-  if (handle) clients.set(ws, handle);
+  if (handle) {
+    clients.set(ws, handle);
+    if (getState().players[handle]) {
+      const snap = buildStateSnapshot(handle);
+      ws.send(JSON.stringify({ type: 'state', data: snap }));
+      if (snap.invasion) {
+        ws.send(JSON.stringify({ type: 'invasion_tick', data: snap.invasion }));
+      }
+    }
+  }
 
   ws.on('message', (raw) => {
     try {
       const msg = JSON.parse(raw.toString());
       const h = clients.get(ws);
       if (!h) return;
-      const inv = getPlayerInvasion(h);
-      if (!inv) return;
-
-      const nowMs = Date.now();
-      let res = { ok: false };
-      if (msg.type === 'attacker_action' && inv.attackerHandle === h) {
-        res = applyAttackerAction(inv, msg.action, msg.payload || {}, nowMs);
-      } else if (msg.type === 'firewall_action' && inv.targetId === h) {
-        res = applyFirewallAction(inv, msg.action, msg.payload || {}, nowMs);
-      }
-
-      if (!res.ok) {
-        ws.send(JSON.stringify({ type: 'error', message: res.error }));
-        return;
-      }
-
-      if (inv.status === 'finished') {
-        settleInvasion(inv);
-      } else {
-        sendToHandle(inv.attackerHandle, { type: 'invasion_tick', data: sanitizeInvasionFor(inv, inv.attackerHandle, nowMs) });
-        if (inv.targetType === 'pvp' && nowMs >= inv.stealthAlertAt) {
-          sendToHandle(inv.targetId, { type: 'invasion_tick', data: sanitizeInvasionFor(inv, inv.targetId, nowMs) });
-        }
+      const result = handleLiveAction(h, msg.type, msg.action, msg.payload || {});
+      if (!result.ok) {
+        ws.send(JSON.stringify({ type: 'error', message: result.error }));
       }
     } catch {
       // ignora payload inválido

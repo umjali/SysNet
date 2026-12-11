@@ -159,9 +159,18 @@ async function api(path, body = null) {
   return data;
 }
 
+let wsReconnectTimer = null;
+
 function connectWs() {
   if (!state.handle) return;
-  if (state.ws) state.ws.close();
+  clearTimeout(wsReconnectTimer);
+  if (state.ws) {
+    const old = state.ws;
+    old.onclose = null;
+    old.onmessage = null;
+    old.onerror = null;
+    old.close();
+  }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${location.host}/ws?handle=${encodeURIComponent(state.handle)}`);
   state.ws = ws;
@@ -170,7 +179,7 @@ function connectWs() {
     const msg = JSON.parse(ev.data);
     if (msg.type === 'state') {
       state.snapshot = msg.data;
-      if (msg.data.invasion) state.invasion = msg.data.invasion;
+      state.invasion = msg.data.invasion || null;
       render();
     } else if (msg.type === 'invasion_tick') {
       const prev = state.invasion;
@@ -204,13 +213,55 @@ function connectWs() {
   };
 
   ws.onclose = () => {
-    setTimeout(() => { if (state.handle) connectWs(); }, 2000);
+    if (state.ws !== ws) return;
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = setTimeout(() => {
+      if (state.handle) connectWs();
+    }, 1500);
   };
 }
 
-function sendWs(payload) {
+async function resyncState() {
+  if (!state.handle) return;
+  try {
+    const data = await api(`/api/state?handle=${encodeURIComponent(state.handle)}`);
+    state.snapshot = data;
+    state.invasion = data.invasion || null;
+    render();
+  } catch {}
+  if (!state.ws || state.ws.readyState !== 1) {
+    connectWs();
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') resyncState();
+});
+window.addEventListener('online', resyncState);
+
+async function sendWs(payload) {
   if (state.ws && state.ws.readyState === 1) {
     state.ws.send(JSON.stringify(payload));
+    return;
+  }
+  try {
+    const res = await api('/api/action', {
+      handle: state.handle,
+      type: payload.type,
+      action: payload.action,
+      payload: payload.payload || {}
+    });
+    if (res.finished) {
+      state.invasion = null;
+      state.lastResult = res.invasion;
+    } else if (res.invasion) {
+      state.invasion = res.invasion;
+    }
+    render();
+  } catch (err) {
+    state.errorMsg = err.message;
+    render();
+    setTimeout(() => { state.errorMsg = ''; render(); }, 2500);
   }
 }
 
@@ -324,6 +375,7 @@ async function investigateLog(logId) {
 }
 
 function renderLogin() {
+  appEl.dataset.viewKey = '';
   appEl.innerHTML = `
     <div style="margin:auto 0; display:flex; flex-direction:column; gap:12px;">
       <div class="mono text-muted" style="font-size:12px;">SYSNET // PLAYTEST</div>
@@ -343,6 +395,101 @@ function renderLogin() {
   document.getElementById('pin-input').onkeydown = (e) => { if (e.key === 'Enter') submit(); };
 }
 
+function patchInvasionDom(inv) {
+  const isAtk = inv.role === 'attacker';
+  const etaEl = document.getElementById('inv-eta');
+  if (etaEl) etaEl.textContent = `00:${String(inv.etaRemaining).padStart(2, '0')}`;
+  const spdEl = document.getElementById('inv-speed');
+  if (spdEl) spdEl.textContent = `TEMPO ATÉ PENETRAÇÃO (ETA) · ${inv.speedMult}×`;
+  const metaEl = document.getElementById('inv-meta-line');
+  if (metaEl) metaEl.textContent = isAtk ? `VETOR: ${inv.vector} · FLUXO: ${inv.flow}` : `MÓDULO: ${inv.activeModule}`;
+  const fxEl = document.getElementById('inv-fx');
+  if (fxEl) {
+    if (inv.activeEffect?.target === 'eta') {
+      fxEl.textContent = inv.activeEffect.text;
+      fxEl.style.display = 'inline-block';
+    } else {
+      fxEl.style.display = 'none';
+    }
+  }
+  const clueEl = document.getElementById('inv-clue');
+  if (clueEl && !isAtk) clueEl.textContent = inv.clue || '';
+
+  const penLabel = document.getElementById('inv-pen-label');
+  if (penLabel) {
+    penLabel.innerHTML = `PENETRAÇÃO ${isAtk && inv.bluffRemaining > 0 ? `<span class="text-amber">· BLEFE ${inv.bluffVector} (${inv.bluffRemaining}s)</span>` : ''}`;
+  }
+  const penPct = document.getElementById('inv-pen-pct');
+  if (penPct) penPct.textContent = `${inv.progressPct}%`;
+  const penBar = document.getElementById('inv-pen-bar');
+  if (penBar) penBar.style.width = `${inv.progressPct}%`;
+
+  const traceLabel = document.getElementById('inv-trace-label');
+  if (traceLabel) {
+    traceLabel.textContent = inv.focusTraceRemaining > 0 ? `TRACE · 2× FOCO (${inv.focusTraceRemaining}s)` : 'TRACE';
+    traceLabel.style.fontWeight = inv.focusTraceRemaining > 0 ? '800' : '400';
+  }
+  const tracePct = document.getElementById('inv-trace-pct');
+  if (tracePct) tracePct.textContent = `${inv.trace}%`;
+  const traceBar = document.getElementById('inv-trace-bar');
+  if (traceBar) traceBar.style.width = `${inv.trace}%`;
+  const traceTrack = document.getElementById('inv-trace-track');
+  if (traceTrack) traceTrack.classList.toggle('bar-glow-red', inv.focusTraceRemaining > 0);
+
+  const logsEl = document.getElementById('inv-logs');
+  if (logsEl) {
+    logsEl.innerHTML = inv.logs.map(l => `<div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">&gt; ${l}</div>`).join('');
+  }
+  const ramEl = document.getElementById('inv-ram');
+  if (ramEl) ramEl.textContent = `${inv.ram}/${inv.maxRam}`;
+
+  if (isAtk) {
+    const lockEl = document.getElementById('inv-gear-lock');
+    if (lockEl) lockEl.textContent = inv.cd.flow > 0 ? `LOCK ${inv.cd.flow}s` : 'TROCA: -1 RAM';
+    document.querySelectorAll('.act-gear').forEach(btn => {
+      const active = inv.flow === btn.dataset.flow;
+      btn.disabled = active || inv.cd.flow > 0 || inv.ram < 1;
+      btn.classList.toggle('mode-attack', active && !inv.manualActive);
+      btn.classList.toggle('mode-firewall', active && inv.manualActive);
+      btn.classList.toggle('text-cyan', active && !inv.manualActive);
+      btn.classList.toggle('text-red', active && inv.manualActive);
+    });
+    const piv = document.getElementById('act-pivot');
+    if (piv) {
+      piv.disabled = inv.cd.pivot > 0 || inv.ram < 2;
+      piv.querySelector('span').textContent = inv.cd.pivot > 0 ? `${inv.cd.pivot}s` : '-2 RAM';
+    }
+    const blf = document.getElementById('act-bluff');
+    if (blf) {
+      blf.disabled = inv.cd.bluff > 0 || inv.ram < 1;
+      blf.querySelector('span').textContent = inv.cd.bluff > 0 ? `${inv.cd.bluff}s` : '-1 RAM';
+    }
+    const abt = document.getElementById('act-abort');
+    if (abt) {
+      abt.disabled = inv.abortRemaining > 0;
+      abt.innerHTML = inv.abortRemaining > 0 ? `LIMPANDO ${inv.abortRemaining}s` : 'ABORTAR<br><span class="text-muted" style="font-weight:400;">3s canal</span>';
+    }
+  } else {
+    document.querySelectorAll('.act-mod').forEach(btn => {
+      const active = inv.activeModule === btn.dataset.mod;
+      btn.disabled = inv.cd.posture > 0;
+      btn.classList.toggle('mode-firewall', active);
+      btn.classList.toggle('text-red', active);
+      btn.querySelector('span').textContent = inv.cd.posture > 0 ? `${inv.cd.posture}s` : 'LOCK 5s';
+    });
+    const trp = document.getElementById('act-tarpit');
+    if (trp) {
+      trp.disabled = inv.cd.tarpit > 0 || inv.ram < 2;
+      trp.textContent = `TARPIT +10s · ${inv.cd.tarpit > 0 ? inv.cd.tarpit + 's' : '-2 RAM'}`;
+    }
+    const foc = document.getElementById('act-focus');
+    if (foc) {
+      foc.disabled = inv.cd.focus > 0 || inv.ram < 2;
+      foc.textContent = `FOCO TRACE · ${inv.cd.focus > 0 ? inv.cd.focus + 's' : '-2 RAM'}`;
+    }
+  }
+}
+
 function renderInvasion() {
   const inv = state.invasion;
   const isAtk = inv.role === 'attacker';
@@ -351,6 +498,7 @@ function renderInvasion() {
   const borderClass = isDanger ? 'mode-firewall' : 'mode-attack';
 
   if (!isAtk && !inv.manualActive) {
+    appEl.dataset.viewKey = '';
     appEl.innerHTML = `
       <div class="card mode-firewall" style="margin:auto 0; text-align:center; display:flex; flex-direction:column; gap:14px; padding:20px;">
         <div class="mono text-red" style="font-size:12px; font-weight:700;">● ALERTA DE INVASÃO</div>
@@ -364,6 +512,13 @@ function renderInvasion() {
     document.getElementById('btn-auto').onclick = () => sendWs({ type: 'firewall_action', action: 'auto_now' });
     return;
   }
+
+  const viewKey = `inv:${inv.id}:${inv.role}:${inv.manualActive}:${state.showSkillHelp}:${!!state.errorMsg}`;
+  if (appEl.dataset.viewKey === viewKey) {
+    patchInvasionDom(inv);
+    return;
+  }
+  appEl.dataset.viewKey = viewKey;
 
   appEl.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px;" class="mono">
@@ -389,24 +544,24 @@ function renderInvasion() {
     <div class="desktop-grid">
       <div style="display:flex; flex-direction:column; gap:10px;">
         <div class="card ${borderClass}" style="text-align:center; padding:16px 12px;">
-          <div class="mono text-muted" style="font-size:12px;">TEMPO ATÉ PENETRAÇÃO (ETA) · ${inv.speedMult}×</div>
-          <div class="mono ${accentClass}" style="font-size:40px; font-weight:800; line-height:1.1; margin:4px 0;">
+          <div id="inv-speed" class="mono text-muted" style="font-size:12px;">TEMPO ATÉ PENETRAÇÃO (ETA) · ${inv.speedMult}×</div>
+          <div id="inv-eta" class="mono ${accentClass}" style="font-size:40px; font-weight:800; line-height:1.1; margin:4px 0;">
             00:${String(inv.etaRemaining).padStart(2, '0')}
           </div>
-          <div class="mono text-muted" style="font-size:12px;">
+          <div id="inv-meta-line" class="mono text-muted" style="font-size:12px;">
             ${isAtk ? `VETOR: ${inv.vector} · FLUXO: ${inv.flow}` : `MÓDULO: ${inv.activeModule}`}
           </div>
-          ${inv.activeEffect?.target === 'eta' ? `<div class="mono fx-badge ${accentClass}">${inv.activeEffect.text}</div>` : ''}
-          ${!isAtk ? `<div class="mono" style="font-size:12px; margin-top:6px;">${inv.clue}</div>` : ''}
+          <div id="inv-fx" class="mono fx-badge ${accentClass}" style="display:${inv.activeEffect?.target === 'eta' ? 'inline-block' : 'none'};">${inv.activeEffect?.target === 'eta' ? inv.activeEffect.text : ''}</div>
+          ${!isAtk ? `<div id="inv-clue" class="mono" style="font-size:12px; margin-top:6px;">${inv.clue}</div>` : ''}
         </div>
 
         <div style="display:flex; flex-direction:column; gap:8px;">
           <div style="display:flex; flex-direction:column; gap:4px;">
             <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono">
-              <span class="text-cyan">PENETRAÇÃO ${isAtk && inv.bluffRemaining > 0 ? `<span class="text-amber">· BLEFE ${inv.bluffVector} (${inv.bluffRemaining}s)</span>` : ''}</span>
-              <span>${inv.progressPct}%</span>
+              <span id="inv-pen-label" class="text-cyan">PENETRAÇÃO ${isAtk && inv.bluffRemaining > 0 ? `<span class="text-amber">· BLEFE ${inv.bluffVector} (${inv.bluffRemaining}s)</span>` : ''}</span>
+              <span id="inv-pen-pct">${inv.progressPct}%</span>
             </div>
-            <div class="bar-track"><div class="bar-fill-cyan" style="width:${inv.progressPct}%"></div></div>
+            <div class="bar-track"><div id="inv-pen-bar" class="bar-fill-cyan" style="width:${inv.progressPct}%"></div></div>
             <div class="mono text-muted" style="font-size:12px;">
               ${isAtk
                 ? (inv.manualActive
@@ -418,14 +573,14 @@ function renderInvasion() {
 
           <div style="display:flex; flex-direction:column; gap:4px;">
             <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono">
-              <span class="text-red" style="${inv.focusTraceRemaining > 0 ? 'font-weight:800;' : ''}">${inv.focusTraceRemaining > 0 ? `TRACE · 2× FOCO (${inv.focusTraceRemaining}s)` : 'TRACE'}</span>
-              <span>${inv.trace}%</span>
+              <span id="inv-trace-label" class="text-red" style="${inv.focusTraceRemaining > 0 ? 'font-weight:800;' : ''}">${inv.focusTraceRemaining > 0 ? `TRACE · 2× FOCO (${inv.focusTraceRemaining}s)` : 'TRACE'}</span>
+              <span id="inv-trace-pct">${inv.trace}%</span>
             </div>
-            <div class="bar-track ${inv.focusTraceRemaining > 0 ? 'bar-glow-red' : ''}"><div class="bar-fill-red" style="width:${inv.trace}%"></div></div>
+            <div id="inv-trace-track" class="bar-track ${inv.focusTraceRemaining > 0 ? 'bar-glow-red' : ''}"><div id="inv-trace-bar" class="bar-fill-red" style="width:${inv.trace}%"></div></div>
           </div>
         </div>
 
-        <div class="card mono" style="font-size:12px; color:var(--muted); min-height:74px; display:flex; flex-direction:column; justify-content:flex-end; gap:3px;">
+        <div id="inv-logs" class="card mono" style="font-size:12px; color:var(--muted); min-height:74px; display:flex; flex-direction:column; justify-content:flex-end; gap:3px;">
           ${inv.logs.map(l => `<div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">&gt; ${l}</div>`).join('')}
         </div>
 
@@ -434,12 +589,12 @@ function renderInvasion() {
         <div style="margin-top:auto; display:flex; flex-direction:column; gap:8px;">
           <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono text-muted">
             <span>RAM</span>
-            <span class="${accentClass}" style="font-weight:700;">${inv.ram}/${inv.maxRam}</span>
+            <span id="inv-ram" class="${accentClass}" style="font-weight:700;">${inv.ram}/${inv.maxRam}</span>
           </div>
           ${isAtk ? `
             <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono text-muted">
               <span>MARCHA (GEAR)</span>
-              <span>${inv.cd.flow > 0 ? 'LOCK ' + inv.cd.flow + 's' : 'TROCA: -1 RAM'}</span>
+              <span id="inv-gear-lock">${inv.cd.flow > 0 ? 'LOCK ' + inv.cd.flow + 's' : 'TROCA: -1 RAM'}</span>
             </div>
             <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
               ${[
@@ -562,6 +717,7 @@ function renderInvasion() {
 }
 
 function renderResult() {
+  appEl.dataset.viewKey = '';
   const r = state.lastResult;
   const s = r.mySummary || { didWin: 'aborted', repDelta: 0, crDelta: 0, headline: 'OPERAÇÃO ENCERRADA', detail: '' };
   const isWin = s.didWin === 'win';
@@ -585,6 +741,7 @@ function renderResult() {
 }
 
 function renderHub() {
+  appEl.dataset.viewKey = '';
   const { me, pvpTargets, pveTargets, ranking } = state.snapshot;
 
   let bodyHtml = '';
